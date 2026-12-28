@@ -195,7 +195,14 @@
   let viewport: WebGPUViewport | null = null;
   let workerClient: WorkerClient | null = null;
 
-  function applyRecipeCommand(label: string, nextRecipe: CharacterRecipe): void {
+  function applyRecipeCommand(
+    label: string,
+    nextRecipe: CharacterRecipe,
+    opts?: { updateWorker?: boolean },
+  ): void {
+    if (dragGuard.isDragging()) {
+      dragGuard.endDrag();
+    }
     const committed = history.applyCommand(label, nextRecipe);
     if (committed) {
       historyTick++;
@@ -203,7 +210,9 @@
     recipe = history.getCurrent();
     viewport?.setPalette(recipe.materials);
     viewport?.setClothingColors(recipe.clothing.topColor, recipe.clothing.bottomColor);
-    workerClient?.update(recipe);
+    if (opts?.updateWorker !== false) {
+      workerClient?.update(recipe);
+    }
   }
 
   function handleUndo(): void {
@@ -270,6 +279,8 @@
   function handleSliderPointerCancel(): void {
     if (dragGuard.cancelDrag()) {
       recipe = history.getCurrent();
+      viewport?.setPalette(recipe.materials);
+      viewport?.setClothingColors(recipe.clothing.topColor, recipe.clothing.bottomColor);
       workerClient?.update(recipe);
     }
   }
@@ -295,14 +306,13 @@
   }
 
   function handleColorInput(key: ColorKey, hex: string): void {
-    recipe.materials[key] = hex;
-    viewport?.setPalette(recipe.materials);
+    viewport?.setPalette({ ...recipe.materials, [key]: hex });
   }
 
   function handleColorCommit(key: ColorKey, hex: string): void {
     const next = cloneRecipe(history.getCurrent());
     next.materials[key] = hex;
-    applyRecipeCommand(`Change ${key}`, next);
+    applyRecipeCommand(`Change ${key}`, next, { updateWorker: false });
   }
 
   function handleFaceShapeInput(
@@ -492,14 +502,15 @@
   }
 
   function handleClothingColorInput(key: 'topColor' | 'bottomColor', hex: string): void {
-    recipe.clothing[key] = hex;
-    viewport?.setClothingColors(recipe.clothing.topColor, recipe.clothing.bottomColor);
+    const nextTop = key === 'topColor' ? hex : recipe.clothing.topColor;
+    const nextBottom = key === 'bottomColor' ? hex : recipe.clothing.bottomColor;
+    viewport?.setClothingColors(nextTop, nextBottom);
   }
 
   function handleClothingColorCommit(key: 'topColor' | 'bottomColor', hex: string): void {
     const next = cloneRecipe(history.getCurrent());
     next.clothing[key] = hex;
-    applyRecipeCommand(`Clothing ${key}`, next);
+    applyRecipeCommand(`Clothing ${key}`, next, { updateWorker: false });
   }
 
   function handleRampInput(key: RampKey, label: string, value: number): void {
@@ -529,6 +540,7 @@
       statusMessage = `Exported ${recipe.archetype.id}.vrm (${(vrmBuffer.byteLength / 1024).toFixed(1)} KB)`;
     } catch (err) {
       errorMessage = err instanceof Error ? err.message : String(err);
+      statusMessage = 'Export failed';
     } finally {
       isExporting = false;
     }
@@ -592,6 +604,7 @@
       statusMessage = `Exported ${recipe.archetype.id}.obj (${(objText.length / 1024).toFixed(1)} KB)`;
     } catch (err) {
       errorMessage = err instanceof Error ? err.message : String(err);
+      statusMessage = 'Export failed';
     } finally {
       isExporting = false;
     }
@@ -705,6 +718,7 @@
       statusMessage = `Exported ${recipe.archetype.id}.glb (${(glbBuffer.byteLength / 1024).toFixed(1)} KB)`;
     } catch (err) {
       errorMessage = err instanceof Error ? err.message : String(err);
+      statusMessage = 'Export failed';
     } finally {
       isExporting = false;
     }
@@ -715,7 +729,12 @@
     isDragOverViewport = true;
   }
 
-  function handleViewportDragLeave(): void {
+  function handleViewportDragLeave(event: DragEvent): void {
+    const current = event.currentTarget as HTMLElement | null;
+    const related = event.relatedTarget as Node | null;
+    if (current && related && current.contains(related)) {
+      return;
+    }
     isDragOverViewport = false;
   }
 
@@ -777,7 +796,9 @@
         vp.setOutlineThickness(untrack(() => outlineThickness));
         vp.setShadingMode(untrack(() => shadingMode));
         vp.setFlipOutlineV(untrack(() => shaderFlipOutlineV));
-        statusMessage = `Ready (${backend}) — load an .arch bundle to begin`;
+        if (!hasArchetype) {
+          statusMessage = `Ready (${backend}) — load an .arch bundle to begin`;
+        }
       } catch (err) {
         if (disposed) return;
         errorMessage = err instanceof Error ? err.message : String(err);
@@ -838,13 +859,17 @@
 
     let rafId = 0;
     let lastTime = performance.now();
+    let playbackTimeSec = untrack(() => recipe.pose.timeSec);
 
     const tick = (now: number) => {
       const dt = Math.min(0.1, (now - lastTime) / 1000);
       lastTime = now;
-      const nextTime = (recipe.pose.timeSec + dt) % 60;
-      recipe.pose.timeSec = nextTime;
-      workerClient?.update(recipe);
+      playbackTimeSec = (playbackTimeSec + dt) % 60;
+      const current = untrack(() => recipe);
+      workerClient?.update({
+        ...current,
+        pose: { ...current.pose, timeSec: playbackTimeSec },
+      });
       rafId = requestAnimationFrame(tick);
     };
 
@@ -890,14 +915,14 @@
       </button>
       <button
         class="btn btn-primary"
-        disabled={isExporting}
+        disabled={!hasArchetype || isExporting}
         onclick={handleExportGlb}
       >
         {isExporting ? 'Exporting...' : 'Export .glb'}
       </button>
       <button
         class="btn"
-        disabled={isExporting}
+        disabled={!hasArchetype || isExporting}
         title="Export VRM 1.0 with forced T-pose bake, expressions, and MToon materials"
         onclick={handleExportVrm}
       >
@@ -905,7 +930,7 @@
       </button>
       <button
         class="btn"
-        disabled={isExporting}
+        disabled={!hasArchetype || isExporting}
         title="Export lossless all-quad Wavefront .obj for DCC editing"
         onclick={handleExportObj}
       >

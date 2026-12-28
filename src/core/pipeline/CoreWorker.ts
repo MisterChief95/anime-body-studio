@@ -251,6 +251,16 @@ export class WorkerRuntime {
         try {
           const bundle = this.stack.loadArchetype(msg.manifest, msg.binary);
           this.pool.clear();
+          const table = this.stack.getRenderVertexTable();
+          let initialSnapshot: RenderSnapshot | null = null;
+          if (table) {
+            const counts = this.stack.getSnapshotCountsForRecipe(msg.recipe);
+            const slot = this.pool.acquire(
+              counts.renderVertCount,
+              counts.indexCount,
+            );
+            initialSnapshot = this.stack.evaluate(msg.recipe, slot);
+          }
           out.push({
             type: 'ready',
             requestId: msg.requestId,
@@ -260,15 +270,8 @@ export class WorkerRuntime {
             topologyHash: bundle.manifest.topologyHash,
             tagsHash: bundle.manifest.tagsHash,
           });
-          const table = this.stack.getRenderVertexTable();
-          if (table) {
-            const counts = this.stack.getSnapshotCountsForRecipe(msg.recipe);
-            const slot = this.pool.acquire(
-              counts.renderVertCount,
-              counts.indexCount,
-            );
-            const snapshot = this.stack.evaluate(msg.recipe, slot);
-            out.push({ type: 'snapshot', snapshot });
+          if (initialSnapshot) {
+            out.push({ type: 'snapshot', snapshot: initialSnapshot });
           }
         } catch (err) {
           out.push({
