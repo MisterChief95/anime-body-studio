@@ -305,7 +305,7 @@ export function appendPonytailCluster(
     for (let st = 0; st < rings.length - 1; st++) {
       for (let k = 0; k < pCount; k++) {
         const kn = (k + 1) % pCount;
-        target.addQuad(rings[st][k], rings[st][kn], rings[st + 1][kn], rings[st + 1][k]);
+        target.addQuad(rings[st][k], rings[st + 1][k], rings[st + 1][kn], rings[st][kn]);
       }
     }
 
@@ -324,8 +324,8 @@ export function appendPonytailCluster(
           }
         }
       };
-      cap(rings[0], true);
-      cap(rings[rings.length - 1], false);
+      cap(rings[0], false);
+      cap(rings[rings.length - 1], true);
     } else if (spec.tipMode === 'pointed' && rings.length > 0) {
       const tipF = frames[frames.length - 1];
       const below = Math.max(0, Math.min(1, (neckY - tipF.pos[1]) / (bounds.height * 1.2)));
@@ -334,7 +334,7 @@ export function appendPonytailCluster(
       const lastR = rings[rings.length - 1];
       for (let k = 0; k < pCount; k++) {
         const kn = (k + 1) % pCount;
-        target.addTri(lastR[k], lastR[kn], tipV);
+        target.addTri(lastR[kn], lastR[k], tipV);
       }
     }
   }
