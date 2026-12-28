@@ -1,6 +1,10 @@
-// Entry point placeholder — replaced by Milestone 1 Svelte 5 + WebGPU shell.
-const root = document.getElementById('app');
-if (root) {
-  root.textContent = 'Anime Body Studio booting...';
+import './ui/styles.css';
+import { mount } from 'svelte';
+import App from './ui/App.svelte';
+
+const target = document.getElementById('app');
+if (!target) {
+  throw new Error('Missing #app mount element');
 }
-export {};
+
+mount(App, { target });
