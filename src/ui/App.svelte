@@ -4,6 +4,7 @@
     HAIR_PRESETS,
     HAIR_PROFILES,
     HAIR_TIP_MODES,
+    type AnatomyParams,
     type CharacterRecipe,
     type ExpressionPreviewName,
     type FaceShapeParams,
@@ -14,8 +15,10 @@
     type OutlinePackingMode,
     type ProportionParams,
     type SkinningMode,
+    type SymmetrySettings,
   } from '../core/types.ts';
   import {
+    ANATOMY_BOUNDS,
     EXPRESSION_PREVIEW_PRESETS,
     EYE_GAZE_BOUNDS,
     EYE_PIVOT_BOUNDS,
@@ -25,6 +28,7 @@
     PROPORTION_BOUNDS,
     RecipeHistory,
     cloneRecipe,
+    createDefaultPoseIkState,
     createDefaultRecipe,
     deserializeRecipe,
     serializeRecipe,
@@ -38,11 +42,33 @@
   import { WorkerClient } from './WorkerClient.ts';
 
   type ProportionKey = keyof ProportionParams;
+  type AnatomyKey = keyof AnatomyParams;
+  type SymmetryLayer = keyof SymmetrySettings;
   type FaceShapeKey = keyof FaceShapeParams;
   type HairSliderKey = 'length' | 'volume' | 'bangsLength' | 'strandWidth' | 'strandCount' | 'scalpOffset';
   type RampKey = 'shadeShift' | 'shadeToony' | 'rimIntensity' | 'faceNormalTransfer';
   type ColorKey = 'skinBase' | 'skinShadow' | 'outlineColor' | 'eyeColor' | 'rimColor' | 'hairColor' | 'lipColor' | 'browColor';
   type PoseClip = CharacterRecipe['pose']['clipName'];
+
+  const ANATOMY_SLIDERS: Array<{ key: AnatomyKey; label: string; min: number; max: number }> = [
+    { key: 'bustSize', label: 'Bust Size', min: ANATOMY_BOUNDS.bustSize.min, max: ANATOMY_BOUNDS.bustSize.max },
+    { key: 'bustLift', label: 'Bust Lift', min: ANATOMY_BOUNDS.bustLift.min, max: ANATOMY_BOUNDS.bustLift.max },
+    { key: 'bustSpacing', label: 'Bust Spacing', min: ANATOMY_BOUNDS.bustSpacing.min, max: ANATOMY_BOUNDS.bustSpacing.max },
+    { key: 'underbustCrease', label: 'Underbust Crease', min: ANATOMY_BOUNDS.underbustCrease.min, max: ANATOMY_BOUNDS.underbustCrease.max },
+    { key: 'waistTaper', label: 'Waist Taper', min: ANATOMY_BOUNDS.waistTaper.min, max: ANATOMY_BOUNDS.waistTaper.max },
+    { key: 'gluteVolume', label: 'Glute Volume', min: ANATOMY_BOUNDS.gluteVolume.min, max: ANATOMY_BOUNDS.gluteVolume.max },
+    { key: 'thighFullness', label: 'Thigh Fullness', min: ANATOMY_BOUNDS.thighFullness.min, max: ANATOMY_BOUNDS.thighFullness.max },
+    { key: 'calfDefinition', label: 'Calf Definition', min: ANATOMY_BOUNDS.calfDefinition.min, max: ANATOMY_BOUNDS.calfDefinition.max },
+    { key: 'upperArmTone', label: 'Upper Arm Tone', min: ANATOMY_BOUNDS.upperArmTone.min, max: ANATOMY_BOUNDS.upperArmTone.max },
+    { key: 'forearmTone', label: 'Forearm Tone', min: ANATOMY_BOUNDS.forearmTone.min, max: ANATOMY_BOUNDS.forearmTone.max },
+  ];
+
+  const SYMMETRY_LAYERS: Array<{ key: SymmetryLayer; label: string }> = [
+    { key: 'body', label: 'Body' },
+    { key: 'face', label: 'Face' },
+    { key: 'hair', label: 'Hair' },
+    { key: 'clothing', label: 'Clothing' },
+  ];
 
   const HAIR_SLIDERS: Array<{ key: HairSliderKey; label: string; min: number; max: number; step: number }> = [
     { key: 'length', label: 'Hair Length', min: HAIR_BOUNDS.length.min, max: HAIR_BOUNDS.length.max, step: 0.02 },
@@ -324,6 +350,64 @@
     } else {
       applyRecipeCommand(`Adjust ${label}`, next);
     }
+  }
+
+  function handleAnatomyInput(key: AnatomyKey, label: string, value: number): void {
+    const next = cloneRecipe(recipe);
+    next.anatomy[key] = value;
+    if (dragGuard.isDragging()) {
+      dragGuard.moveDrag(next);
+      recipe = history.getCurrent();
+      workerClient?.update(recipe);
+    } else {
+      applyRecipeCommand(`Adjust ${label}`, next);
+    }
+  }
+
+  function handleSubdivLevelChange(level: 0 | 1): void {
+    const next = cloneRecipe(recipe);
+    next.subdivLevel = level;
+    applyRecipeCommand(`Subdivision Level ${level}`, next);
+  }
+
+  function handleSymmetryToggle(layer: SymmetryLayer, checked: boolean): void {
+    const next = cloneRecipe(recipe);
+    next.symmetry[layer] = checked;
+    applyRecipeCommand(`Mirror ${layer}`, next);
+  }
+
+  function handleClearSculpt(): void {
+    const next = cloneRecipe(recipe);
+    next.sculpt.deltas = [];
+    applyRecipeCommand('Clear Sculpt Deltas', next);
+  }
+
+  function handleIkToggle(checked: boolean): void {
+    const next = cloneRecipe(recipe);
+    if (!next.pose.ik) next.pose.ik = createDefaultPoseIkState();
+    next.pose.ik.enabled = checked;
+    if (checked) next.pose.enabled = true;
+    applyRecipeCommand('Toggle 2-Bone Arm IK', next);
+  }
+
+  function handleIkTargetInput(side: 'handLTarget' | 'handRTarget', axis: 0 | 1 | 2, value: number): void {
+    const next = cloneRecipe(recipe);
+    if (!next.pose.ik) next.pose.ik = createDefaultPoseIkState();
+    next.pose.ik[side][axis] = value;
+    if (dragGuard.isDragging()) {
+      dragGuard.moveDrag(next);
+      recipe = history.getCurrent();
+      workerClient?.update(recipe);
+    } else {
+      applyRecipeCommand(`Adjust ${side}`, next);
+    }
+  }
+
+  function handleEyeAimToggle(checked: boolean): void {
+    const next = cloneRecipe(recipe);
+    if (!next.pose.ik) next.pose.ik = createDefaultPoseIkState();
+    next.pose.ik.eyeAimEnabled = checked;
+    applyRecipeCommand('Toggle Eye Aim', next);
   }
 
   function handleRampInput(key: RampKey, label: string, value: number): void {
@@ -1030,6 +1114,88 @@
 
       <section class="section">
         <div class="section-header">
+          <span>Body Anatomy & SubD</span>
+        </div>
+
+        {#each ANATOMY_SLIDERS as item (item.key)}
+          <div class="slider-row">
+            <div class="slider-label-row">
+              <span>{item.label}</span>
+              <span class="slider-value">
+                {recipe.anatomy[item.key].toFixed(2)}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={item.min}
+              max={item.max}
+              step="0.02"
+              value={recipe.anatomy[item.key]}
+              onpointerdown={() => handleSliderPointerDown(item.label)}
+              oninput={(e) =>
+                handleAnatomyInput(
+                  item.key,
+                  item.label,
+                  Number((e.currentTarget as HTMLInputElement).value),
+                )}
+              onpointerup={handleSliderPointerUp}
+              onpointercancel={handleSliderPointerCancel}
+              onchange={handleSliderPointerUp}
+            />
+          </div>
+        {/each}
+
+        <div class="control-row">
+          <span>SubD Level</span>
+          <div class="segmented" style="width: 150px">
+            <button
+              class={['seg-btn', recipe.subdivLevel === 0 && 'active']}
+              onclick={() => handleSubdivLevelChange(0)}
+            >
+              Base (0)
+            </button>
+            <button
+              class={['seg-btn', recipe.subdivLevel === 1 && 'active']}
+              onclick={() => handleSubdivLevelChange(1)}
+            >
+              SubD 1
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-header">
+          <span>Symmetry & Sculpt</span>
+          <button
+            class="btn"
+            disabled={recipe.sculpt.deltas.length === 0}
+            onclick={handleClearSculpt}
+          >
+            Clear ({recipe.sculpt.deltas.length})
+          </button>
+        </div>
+
+        <div class="color-grid">
+          {#each SYMMETRY_LAYERS as layer (layer.key)}
+            <label class="toggle-label">
+              <input
+                type="checkbox"
+                checked={recipe.symmetry[layer.key]}
+                onchange={(e) =>
+                  handleSymmetryToggle(
+                    layer.key,
+                    (e.currentTarget as HTMLInputElement).checked,
+                  )}
+              />
+              <span>{layer.label}</span>
+            </label>
+          {/each}
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-header">
           <span>Pose Test</span>
           <button class="btn" onclick={handleTogglePosePlay}>
             {posePlaying ? 'Pause' : 'Play'}
@@ -1082,6 +1248,68 @@
             <option value="squat">squat</option>
           </select>
         </div>
+
+        <div class="control-row">
+          <label class="toggle-label">
+            <input
+              type="checkbox"
+              checked={recipe.pose.ik?.enabled ?? false}
+              onchange={(e) =>
+                handleIkToggle((e.currentTarget as HTMLInputElement).checked)}
+            />
+            <span>2-Bone Arm IK</span>
+          </label>
+          <label class="toggle-label">
+            <input
+              type="checkbox"
+              checked={recipe.pose.ik?.eyeAimEnabled ?? false}
+              onchange={(e) =>
+                handleEyeAimToggle((e.currentTarget as HTMLInputElement).checked)}
+            />
+            <span>Eye Aim</span>
+          </label>
+        </div>
+
+        {#if recipe.pose.ik?.enabled}
+          <div class="slider-row">
+            <div class="slider-label-row">
+              <span>Hand L Target Y</span>
+              <span class="slider-value">{recipe.pose.ik.handLTarget[1].toFixed(2)} m</span>
+            </div>
+            <input
+              type="range"
+              min="0.6"
+              max="1.75"
+              step="0.02"
+              value={recipe.pose.ik.handLTarget[1]}
+              onpointerdown={() => handleSliderPointerDown('Hand L IK Y')}
+              oninput={(e) =>
+                handleIkTargetInput('handLTarget', 1, Number((e.currentTarget as HTMLInputElement).value))}
+              onpointerup={handleSliderPointerUp}
+              onpointercancel={handleSliderPointerCancel}
+              onchange={handleSliderPointerUp}
+            />
+          </div>
+          <div class="slider-row">
+            <div class="slider-label-row">
+              <span>Hand R Target Y</span>
+              <span class="slider-value">{recipe.pose.ik.handRTarget[1].toFixed(2)} m</span>
+            </div>
+            <input
+              type="range"
+              min="0.6"
+              max="1.75"
+              step="0.02"
+              value={recipe.pose.ik.handRTarget[1]}
+              onpointerdown={() => handleSliderPointerDown('Hand R IK Y')}
+              oninput={(e) =>
+                handleIkTargetInput('handRTarget', 1, Number((e.currentTarget as HTMLInputElement).value))}
+              onpointerup={handleSliderPointerUp}
+              onpointercancel={handleSliderPointerCancel}
+              onchange={handleSliderPointerUp}
+            />
+          </div>
+        {/if}
       </section>
 
       <section class="section">

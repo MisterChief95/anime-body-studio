@@ -1,4 +1,5 @@
 import type {
+  AnatomyParams,
   ArchetypeBundle,
   ArchetypeManifest,
   CharacterRecipe,
@@ -8,6 +9,7 @@ import type {
   QuadMesh,
   RenderSnapshot,
   RenderVertexTable,
+  SparseSculptDelta,
   Vec3Tuple,
 } from '../types.ts';
 import { buildControlRigMeta, loadArchetype } from '../archetypes/ArchetypeLoader.ts';
@@ -20,12 +22,16 @@ import {
   ensureStandardExpressionMorphs,
 } from '../face/FaceMorphs.ts';
 import { generateBasicHair, type HairGeometryOutput } from '../hair/HairBuilder.ts';
+import { applyLimbAnatomy } from '../mesh/LimbAnatomy.ts';
 import { faceOf } from '../mesh/QuadMesh.ts';
 import { buildRenderVertexTable } from '../mesh/RenderVertexTable.ts';
+import { applySculptField } from '../mesh/SculptField.ts';
+import { subdivideMorphTargets, subdivideQuadMesh } from '../mesh/Subdiv.ts';
 import { triangulateQuadMesh } from '../mesh/Triangulate.ts';
 import { computeRenderGeometryAttributes, computeVertexNormals } from '../mesh/Normals.ts';
 import { createProceduralTestAnimation, packGlb, type GlbMorphTargetInput } from '../io/GltfPacker.ts';
 import { packVrm, type VrmMetaInput } from '../io/VrmPacker.ts';
+import { applyArmTwoBoneIkToPose, solveEyeAim } from '../rig/IK.ts';
 import { applyProportionsAndBake, type BakedCharacterRest } from '../rig/Skeleton.ts';
 import { evaluateTestPose, skinMeshDqs, skinMeshLbs } from '../rig/Skinning.ts';
 
@@ -37,6 +43,15 @@ export interface RenderSnapshotBuffers {
   outlineOct: Float32Array;
   outlineParams: Float32Array;
   indices: Uint32Array;
+}
+
+interface BakedTopologyCache {
+  table: RenderVertexTable;
+  indices: Uint32Array;
+  triangleMaterials: Uint8Array;
+  renderMaterialSlots: Float32Array;
+  renderBoneIndices: Uint16Array;
+  renderBoneWeights: Float32Array;
 }
 
 interface BakedRestCacheKey {
@@ -53,13 +68,47 @@ interface BakedRestCacheKey {
   eyeHeight: number;
   noseBridge: number;
   mouthWidth: number;
+  bustSize: number;
+  bustLift: number;
+  bustSpacing: number;
+  underbustCrease: number;
+  waistTaper: number;
+  gluteVolume: number;
+  thighFullness: number;
+  calfDefinition: number;
+  upperArmTone: number;
+  forearmTone: number;
+  mirrorBody: boolean;
+  subdivLevel: 0 | 1 | 2;
+  sculptSig: string;
   bakeTPose: boolean;
+}
+
+function getSculptSignature(deltas: readonly SparseSculptDelta[]): string {
+  if (deltas.length === 0) return '';
+  let hash = 2166136261;
+  for (let i = 0; i < deltas.length; i++) {
+    const d = deltas[i];
+    hash ^= d[0];
+    hash = Math.imul(hash, 16777619);
+    hash ^= Math.round(d[1] * 1e5);
+    hash = Math.imul(hash, 16777619);
+    hash ^= Math.round(d[2] * 1e5);
+    hash = Math.imul(hash, 16777619);
+    hash ^= Math.round(d[3] * 1e5);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${deltas.length}:${hash >>> 0}`;
 }
 
 function sameBakeKey(
   a: BakedRestCacheKey | null,
   p: ProportionParams,
+  an: AnatomyParams,
   f: FaceShapeParams,
+  mirrorBody: boolean,
+  subdivLevel: 0 | 1 | 2,
+  sculptSig: string,
   bakeTPose: boolean,
 ): boolean {
   if (a === null) return false;
@@ -77,6 +126,19 @@ function sameBakeKey(
     a.eyeHeight === f.eyeHeight &&
     a.noseBridge === f.noseBridge &&
     a.mouthWidth === f.mouthWidth &&
+    a.bustSize === an.bustSize &&
+    a.bustLift === an.bustLift &&
+    a.bustSpacing === an.bustSpacing &&
+    a.underbustCrease === an.underbustCrease &&
+    a.waistTaper === an.waistTaper &&
+    a.gluteVolume === an.gluteVolume &&
+    a.thighFullness === an.thighFullness &&
+    a.calfDefinition === an.calfDefinition &&
+    a.upperArmTone === an.upperArmTone &&
+    a.forearmTone === an.forearmTone &&
+    a.mirrorBody === mirrorBody &&
+    a.subdivLevel === subdivLevel &&
+    a.sculptSig === sculptSig &&
     a.bakeTPose === bakeTPose
   );
 }
@@ -131,12 +193,15 @@ export class CharacterStack {
 
   private topologyRevision = 0;
   private lastHairTopoSig = '';
+  private lastSubdivLevel: 0 | 1 | 2 = 0;
   private frameId = 0;
 
   private bakedKey: BakedRestCacheKey | null = null;
   private bakedRest: BakedCharacterRest | null = null;
+  private bakedTopo: BakedTopologyCache | null = null;
   private vrmBakedKey: BakedRestCacheKey | null = null;
   private vrmBakedRest: BakedCharacterRest | null = null;
+  private vrmBakedTopo: BakedTopologyCache | null = null;
 
   private hairCacheBakedKey: BakedRestCacheKey | null = null;
   private hairCacheParams: HairParams | null = null;
@@ -199,11 +264,14 @@ export class CharacterStack {
     this.renderBoneWeights = renderBoneWeights;
     this.topologyRevision += 1;
     this.lastHairTopoSig = '';
+    this.lastSubdivLevel = 0;
 
     this.bakedKey = null;
     this.bakedRest = null;
+    this.bakedTopo = null;
     this.vrmBakedKey = null;
     this.vrmBakedRest = null;
+    this.vrmBakedTopo = null;
     this.hairCacheBakedKey = null;
     this.hairCacheParams = null;
     this.hairCache = null;
@@ -241,8 +309,57 @@ export class CharacterStack {
     return this.bakedRest;
   }
 
+  private buildTopoCacheForMesh(mesh: QuadMesh): BakedTopologyCache {
+    const table = buildRenderVertexTable(mesh);
+    const indices = triangulateQuadMesh(mesh, table);
+    const rvCount = table.renderVertCount;
+    const renderBoneIndices = new Uint16Array(rvCount * 4);
+    const renderBoneWeights = new Float32Array(rvCount * 4);
+    const renderMaterialSlots = new Float32Array(rvCount);
+    for (let rv = 0; rv < rvCount; rv++) {
+      const mv = table.renderToMeshVert[rv];
+      const he = table.renderToHe[rv];
+      renderMaterialSlots[rv] = mesh.faceMaterial[faceOf(he)];
+      const srcBase = mv * 4;
+      const dstBase = rv * 4;
+      renderBoneIndices[dstBase] = mesh.boneIndices[srcBase];
+      renderBoneIndices[dstBase + 1] = mesh.boneIndices[srcBase + 1];
+      renderBoneIndices[dstBase + 2] = mesh.boneIndices[srcBase + 2];
+      renderBoneIndices[dstBase + 3] = mesh.boneIndices[srcBase + 3];
+      renderBoneWeights[dstBase] = mesh.boneWeights[srcBase];
+      renderBoneWeights[dstBase + 1] = mesh.boneWeights[srcBase + 1];
+      renderBoneWeights[dstBase + 2] = mesh.boneWeights[srcBase + 2];
+      renderBoneWeights[dstBase + 3] = mesh.boneWeights[srcBase + 3];
+    }
+    const triCount = Math.floor(indices.length / 3);
+    const triangleMaterials = new Uint8Array(triCount);
+    for (let t = 0; t < triCount; t++) {
+      const faceIdx = t >>> 1;
+      triangleMaterials[t] = faceIdx < mesh.faceCount ? mesh.faceMaterial[faceIdx] : 0;
+    }
+    return {
+      table,
+      indices,
+      triangleMaterials,
+      renderMaterialSlots,
+      renderBoneIndices,
+      renderBoneWeights,
+    };
+  }
+
+  private getBaseTopoCache(): BakedTopologyCache {
+    return {
+      table: this.renderTable!,
+      indices: this.baseIndices!,
+      triangleMaterials: this.triangleMaterials!,
+      renderMaterialSlots: this.renderMaterialSlots!,
+      renderBoneIndices: this.renderBoneIndices!,
+      renderBoneWeights: this.renderBoneWeights!,
+    };
+  }
+
   private buildBakedKey(recipe: CharacterRecipe, bakeTPose: boolean): BakedRestCacheKey {
-    const { proportions: p, face } = recipe;
+    const { proportions: p, anatomy: an, face, symmetry, subdivLevel, sculpt } = recipe;
     const f = face.shape;
     return {
       height: p.height,
@@ -258,43 +375,104 @@ export class CharacterStack {
       eyeHeight: f.eyeHeight,
       noseBridge: f.noseBridge,
       mouthWidth: f.mouthWidth,
+      bustSize: an.bustSize,
+      bustLift: an.bustLift,
+      bustSpacing: an.bustSpacing,
+      underbustCrease: an.underbustCrease,
+      waistTaper: an.waistTaper,
+      gluteVolume: an.gluteVolume,
+      thighFullness: an.thighFullness,
+      calfDefinition: an.calfDefinition,
+      upperArmTone: an.upperArmTone,
+      forearmTone: an.forearmTone,
+      mirrorBody: symmetry.body,
+      subdivLevel,
+      sculptSig: getSculptSignature(sculpt.deltas),
       bakeTPose,
     };
   }
 
-  private computeBakedRest(recipe: CharacterRecipe, bakeTPose: boolean): BakedCharacterRest {
+  private computeBakedRestAndTopo(
+    recipe: CharacterRecipe,
+    bakeTPose: boolean,
+  ): { rest: BakedCharacterRest; topo: BakedTopologyCache } {
     if (!this.bundle) {
       throw new Error('CharacterStack: no archetype loaded (call loadArchetype first)');
     }
     const baked = applyProportionsAndBake(this.bundle, recipe.proportions, bakeTPose);
+    applyLimbAnatomy(baked.mesh, baked.joints, recipe.anatomy, recipe.symmetry.body);
     applyFaceShapeDeformation(baked.mesh, baked.joints, recipe.face.shape);
+    applySculptField(baked.mesh, recipe.sculpt, recipe.symmetry.body);
     const adaptedMorphs = adaptMorphsTangentSpace(this.bundle.mesh, baked.mesh, this.bundle.morphs);
     const standardMorphs = ensureStandardExpressionMorphs(baked.mesh, baked.joints, adaptedMorphs);
+
+    if (recipe.subdivLevel > 0) {
+      const subMesh = subdivideQuadMesh(baked.mesh, recipe.subdivLevel);
+      const subMorphs = subdivideMorphTargets(baked.mesh, recipe.subdivLevel, standardMorphs);
+      return {
+        rest: { mesh: subMesh, joints: baked.joints, morphs: subMorphs },
+        topo: this.buildTopoCacheForMesh(subMesh),
+      };
+    }
+
     return {
-      mesh: baked.mesh,
-      joints: baked.joints,
-      morphs: standardMorphs,
+      rest: { mesh: baked.mesh, joints: baked.joints, morphs: standardMorphs },
+      topo: this.getBaseTopoCache(),
     };
   }
 
-  private ensureBakedRest(recipe: CharacterRecipe, forceBakeTPose = false): BakedCharacterRest {
+  private ensureBakedState(
+    recipe: CharacterRecipe,
+    forceBakeTPose = false,
+  ): { rest: BakedCharacterRest; topo: BakedTopologyCache } {
     if (!this.bundle) {
       throw new Error('CharacterStack: no archetype loaded (call loadArchetype first)');
     }
+    const sculptSig = getSculptSignature(recipe.sculpt.deltas);
     const bakeTPose = forceBakeTPose || recipe.export.bakeTPose;
     if (forceBakeTPose && !recipe.export.bakeTPose) {
-      if (!sameBakeKey(this.vrmBakedKey, recipe.proportions, recipe.face.shape, true) || !this.vrmBakedRest) {
-        this.vrmBakedRest = this.computeBakedRest(recipe, true);
+      if (
+        !sameBakeKey(
+          this.vrmBakedKey,
+          recipe.proportions,
+          recipe.anatomy,
+          recipe.face.shape,
+          recipe.symmetry.body,
+          recipe.subdivLevel,
+          sculptSig,
+          true,
+        ) ||
+        !this.vrmBakedRest ||
+        !this.vrmBakedTopo
+      ) {
+        const res = this.computeBakedRestAndTopo(recipe, true);
+        this.vrmBakedRest = res.rest;
+        this.vrmBakedTopo = res.topo;
         this.vrmBakedKey = this.buildBakedKey(recipe, true);
       }
-      return this.vrmBakedRest;
+      return { rest: this.vrmBakedRest, topo: this.vrmBakedTopo };
     }
 
-    if (!sameBakeKey(this.bakedKey, recipe.proportions, recipe.face.shape, bakeTPose) || !this.bakedRest) {
-      this.bakedRest = this.computeBakedRest(recipe, bakeTPose);
+    if (
+      !sameBakeKey(
+        this.bakedKey,
+        recipe.proportions,
+        recipe.anatomy,
+        recipe.face.shape,
+        recipe.symmetry.body,
+        recipe.subdivLevel,
+        sculptSig,
+        bakeTPose,
+      ) ||
+      !this.bakedRest ||
+      !this.bakedTopo
+    ) {
+      const res = this.computeBakedRestAndTopo(recipe, bakeTPose);
+      this.bakedRest = res.rest;
+      this.bakedTopo = res.topo;
       this.bakedKey = this.buildBakedKey(recipe, bakeTPose);
     }
-    return this.bakedRest;
+    return { rest: this.bakedRest, topo: this.bakedTopo };
   }
 
   private ensureHair(
@@ -307,10 +485,20 @@ export class CharacterStack {
       return null;
     }
 
+    const sculptSig = getSculptSignature(recipe.sculpt.deltas);
     if (forceBakeTPose && !recipe.export.bakeTPose) {
       const bakedMatches =
         this.vrmHairCacheBakedKey !== null &&
-        sameBakeKey(this.vrmHairCacheBakedKey, recipe.proportions, recipe.face.shape, true);
+        sameBakeKey(
+          this.vrmHairCacheBakedKey,
+          recipe.proportions,
+          recipe.anatomy,
+          recipe.face.shape,
+          recipe.symmetry.body,
+          recipe.subdivLevel,
+          sculptSig,
+          true,
+        );
       if (bakedMatches && sameHairParams(this.vrmHairCacheParams, recipe.hair)) {
         return this.vrmHairCache;
       }
@@ -325,7 +513,11 @@ export class CharacterStack {
       sameBakeKey(
         this.hairCacheBakedKey,
         recipe.proportions,
+        recipe.anatomy,
         recipe.face.shape,
+        recipe.symmetry.body,
+        recipe.subdivLevel,
+        sculptSig,
         recipe.export.bakeTPose,
       );
     if (
@@ -350,11 +542,11 @@ export class CharacterStack {
     if (!this.bundle || !this.renderTable || !this.baseIndices) {
       return { renderVertCount: 0, indexCount: 0 };
     }
-    const baked = this.ensureBakedRest(recipe);
+    const { rest: baked, topo } = this.ensureBakedState(recipe);
     const hair = this.ensureHair(recipe, baked, false, recipe.export.flipOutlineV);
     return {
-      renderVertCount: this.renderTable.renderVertCount + (hair ? hair.vertCount : 0),
-      indexCount: this.baseIndices.length + (hair ? hair.indexCount : 0),
+      renderVertCount: topo.table.renderVertCount + (hair ? hair.vertCount : 0),
+      indexCount: topo.indices.length + (hair ? hair.indexCount : 0),
     };
   }
 
@@ -366,15 +558,16 @@ export class CharacterStack {
     }
 
     const hairSig = getHairTopologySignature(recipe.hair);
-    if (this.lastHairTopoSig !== hairSig) {
+    if (this.lastHairTopoSig !== hairSig || this.lastSubdivLevel !== recipe.subdivLevel) {
       this.lastHairTopoSig = hairSig;
+      this.lastSubdivLevel = recipe.subdivLevel;
       this.topologyRevision += 1;
     }
 
-    const baked = this.ensureBakedRest(recipe);
+    const { rest: baked, topo } = this.ensureBakedState(recipe);
     const hair = this.ensureHair(recipe, baked, false, recipe.export.flipOutlineV);
-    const table = this.renderTable;
-    const baseIndices = this.baseIndices;
+    const table = topo.table;
+    const baseIndices = topo.indices;
     const bodyRvCount = table.renderVertCount;
     const bodyIndexCount = baseIndices.length;
     const hairVertCount = hair ? hair.vertCount : 0;
@@ -385,15 +578,24 @@ export class CharacterStack {
     let activeMesh: QuadMesh = baked.mesh;
     const hasExpr =
       recipe.face.expression.preset !== 'none' && recipe.face.expression.weight > 0;
+    const effectiveGaze = recipe.pose.ik?.eyeAimEnabled
+      ? solveEyeAim(
+          baked.joints.find((j) => /^head$/i.test(j.name))?.restWorldPos ?? [0, 1.52, 0],
+          [0, 0.14, 0.08],
+          recipe.pose.ik.eyeAimTarget,
+        )
+      : recipe.face.eyeGaze;
     const hasGaze =
-      Math.abs(recipe.face.eyeGaze.yaw) >= 1e-5 ||
-      Math.abs(recipe.face.eyeGaze.pitch) >= 1e-5;
+      Math.abs(effectiveGaze.yaw) >= 1e-5 ||
+      Math.abs(effectiveGaze.pitch) >= 1e-5;
 
     if (hasExpr || hasGaze) {
-      const workPos = this.workPosScratch ?? new Float32Array(baked.mesh.vertCount * 3);
-      const workNorm = this.workNormScratch ?? new Float32Array(baked.mesh.vertCount * 3);
-      this.workPosScratch = workPos;
-      this.workNormScratch = workNorm;
+      if (!this.workPosScratch || this.workPosScratch.length !== baked.mesh.vertCount * 3) {
+        this.workPosScratch = new Float32Array(baked.mesh.vertCount * 3);
+        this.workNormScratch = new Float32Array(baked.mesh.vertCount * 3);
+      }
+      const workPos = this.workPosScratch;
+      const workNorm = this.workNormScratch!;
       workPos.set(baked.mesh.pos);
       workNorm.set(baked.mesh.normal);
 
@@ -401,7 +603,7 @@ export class CharacterStack {
         ? applyExpressionPreview(workPos, baked.morphs, recipe.face.expression)
         : false;
       const gazeChanged = hasGaze
-        ? applyEyeGaze(workPos, baked.mesh, baked.joints, recipe.face.eyePivotOffset, recipe.face.eyeGaze)
+        ? applyEyeGaze(workPos, baked.mesh, baked.joints, recipe.face.eyePivotOffset, effectiveGaze)
         : false;
 
       if (exprChanged || gazeChanged) {
@@ -416,14 +618,20 @@ export class CharacterStack {
 
     let posedWorldForHair: Float32Array | null = null;
     if (recipe.pose.enabled) {
-      const posedPos = this.posedPosScratch ?? new Float32Array(baked.mesh.vertCount * 3);
-      const posedNorm = this.posedNormScratch ?? new Float32Array(baked.mesh.vertCount * 3);
+      if (!this.posedPosScratch || this.posedPosScratch.length !== baked.mesh.vertCount * 3) {
+        this.posedPosScratch = new Float32Array(baked.mesh.vertCount * 3);
+        this.posedNormScratch = new Float32Array(baked.mesh.vertCount * 3);
+      }
+      const posedPos = this.posedPosScratch;
+      const posedNorm = this.posedNormScratch!;
       const posedWorld = this.posedWorldScratch ?? new Float32Array(baked.joints.length * 16);
-      this.posedPosScratch = posedPos;
-      this.posedNormScratch = posedNorm;
       this.posedWorldScratch = posedWorld;
 
       evaluateTestPose(baked.joints, recipe.pose.clipName, recipe.pose.timeSec, posedWorld);
+      if (recipe.pose.ik?.enabled) {
+        applyArmTwoBoneIkToPose(baked.joints, posedWorld, 'L', recipe.pose.ik.handLTarget);
+        applyArmTwoBoneIkToPose(baked.joints, posedWorld, 'R', recipe.pose.ik.handRTarget);
+      }
       posedWorldForHair = posedWorld;
 
       if (recipe.pose.skinningMode === 'dqs') {
@@ -530,13 +738,10 @@ export class CharacterStack {
     outlineParams.set(attrs.outlineParams, 0);
     indices.set(baseIndices, 0);
 
-    let materialSlots: Float32Array | undefined;
-    if (this.renderMaterialSlots) {
-      materialSlots = new Float32Array(rvCount);
-      materialSlots.set(this.renderMaterialSlots, 0);
-      if (hair) {
-        materialSlots.set(hair.materialSlots, bodyRvCount);
-      }
+    const materialSlots = new Float32Array(rvCount);
+    materialSlots.set(topo.renderMaterialSlots, 0);
+    if (hair) {
+      materialSlots.set(hair.materialSlots, bodyRvCount);
     }
 
     if (hair && hairPos && hairNorm) {
@@ -573,9 +778,10 @@ export class CharacterStack {
 
   private buildSplitMorphs(
     baked: BakedCharacterRest,
+    topo: BakedTopologyCache,
     extraZeroVerts = 0,
   ): GlbMorphTargetInput[] {
-    const table = this.renderTable!;
+    const table = topo.table;
     const bodyRvCount = table.renderVertCount;
     const totalRvCount = bodyRvCount + extraZeroVerts;
     return baked.morphs.map((m) => {
@@ -594,10 +800,11 @@ export class CharacterStack {
 
   private mergeBodyAndHairForExport(
     bodyAttrs: ReturnType<typeof computeRenderGeometryAttributes>,
+    topo: BakedTopologyCache,
     hair: HairGeometryOutput | null,
   ) {
-    const bodyRvCount = this.renderTable!.renderVertCount;
-    const bodyIdxCount = this.baseIndices!.length;
+    const bodyRvCount = topo.table.renderVertCount;
+    const bodyIdxCount = topo.indices.length;
     if (!hair) {
       return {
         positions: bodyAttrs.positions,
@@ -606,10 +813,10 @@ export class CharacterStack {
         uv0: bodyAttrs.uv0,
         outlineOct: bodyAttrs.outlineOct,
         outlineParams: bodyAttrs.outlineParams,
-        indices: this.baseIndices!,
-        boneIndices: this.renderBoneIndices!,
-        boneWeights: this.renderBoneWeights!,
-        triangleMaterials: this.triangleMaterials ?? undefined,
+        indices: topo.indices,
+        boneIndices: topo.renderBoneIndices,
+        boneWeights: topo.renderBoneWeights,
+        triangleMaterials: topo.triangleMaterials,
         extraVerts: 0,
       };
     }
@@ -641,25 +848,23 @@ export class CharacterStack {
     outlineParams.set(hair.outlineParams, bodyRvCount * 2);
 
     const indices = new Uint32Array(totalIdx);
-    indices.set(this.baseIndices!, 0);
+    indices.set(topo.indices, 0);
     for (let i = 0; i < hair.indexCount; i++) {
       indices[bodyIdxCount + i] = hair.indices[i] + bodyRvCount;
     }
 
     const boneIndices = new Uint16Array(totalRv * 4);
-    boneIndices.set(this.renderBoneIndices!, 0);
+    boneIndices.set(topo.renderBoneIndices, 0);
     boneIndices.set(hair.boneIndices, bodyRvCount * 4);
 
     const boneWeights = new Float32Array(totalRv * 4);
-    boneWeights.set(this.renderBoneWeights!, 0);
+    boneWeights.set(topo.renderBoneWeights, 0);
     boneWeights.set(hair.boneWeights, bodyRvCount * 4);
 
     const bodyTris = Math.floor(bodyIdxCount / 3);
     const hairTris = Math.floor(hair.indexCount / 3);
     const triangleMaterials = new Uint8Array(bodyTris + hairTris);
-    if (this.triangleMaterials) {
-      triangleMaterials.set(this.triangleMaterials, 0);
-    }
+    triangleMaterials.set(topo.triangleMaterials, 0);
     triangleMaterials.set(hair.triangleMaterials, bodyTris);
 
     return {
@@ -688,21 +893,20 @@ export class CharacterStack {
       throw new Error('CharacterStack: no archetype loaded (call loadArchetype first)');
     }
 
-    const baked = this.ensureBakedRest(recipe);
+    const { rest: baked, topo } = this.ensureBakedState(recipe);
     const hair = this.ensureHair(recipe, baked, false, false);
-    const table = this.renderTable;
 
     // GltfPacker applies recipe.export.flipOutlineV directly, so compute unflipped tangent-space oct normals here.
     const bodyAttrs = computeRenderGeometryAttributes(
       baked.mesh,
-      table,
-      this.baseIndices,
+      topo.table,
+      topo.indices,
       false,
       recipe.materials.faceNormalTransfer,
     );
 
-    const merged = this.mergeBodyAndHairForExport(bodyAttrs, hair);
-    const splitMorphs = this.buildSplitMorphs(baked, merged.extraVerts);
+    const merged = this.mergeBodyAndHairForExport(bodyAttrs, topo, hair);
+    const splitMorphs = this.buildSplitMorphs(baked, topo, merged.extraVerts);
 
     const controlRigMeta = recipe.export.embedControlRigMeta
       ? buildControlRigMeta(this.bundle.manifest, baked.joints)
@@ -750,20 +954,19 @@ export class CharacterStack {
       throw new Error('CharacterStack: no archetype loaded (call loadArchetype first)');
     }
 
-    const baked = this.ensureBakedRest(recipe, true);
+    const { rest: baked, topo } = this.ensureBakedState(recipe, true);
     const hair = this.ensureHair(recipe, baked, true, false);
-    const table = this.renderTable;
 
     const bodyAttrs = computeRenderGeometryAttributes(
       baked.mesh,
-      table,
-      this.baseIndices,
+      topo.table,
+      topo.indices,
       false,
       recipe.materials.faceNormalTransfer,
     );
 
-    const merged = this.mergeBodyAndHairForExport(bodyAttrs, hair);
-    const splitMorphs = this.buildSplitMorphs(baked, merged.extraVerts);
+    const merged = this.mergeBodyAndHairForExport(bodyAttrs, topo, hair);
+    const splitMorphs = this.buildSplitMorphs(baked, topo, merged.extraVerts);
 
     const controlRigMeta = recipe.export.embedControlRigMeta
       ? buildControlRigMeta(this.bundle.manifest, baked.joints)

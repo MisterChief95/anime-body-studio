@@ -3,6 +3,7 @@ import {
   HAIR_PROFILES,
   HAIR_TIP_MODES,
   STANDARD_EXPRESSION_NAMES,
+  type AnatomyParams,
   type CharacterRecipe,
   type ExportSettings,
   type ExpressionPreviewName,
@@ -14,8 +15,12 @@ import {
   type HairProfileType,
   type HairTipMode,
   type MaterialPalette,
+  type PoseIkState,
   type PosePreviewState,
   type ProportionParams,
+  type SculptParams,
+  type SparseSculptDelta,
+  type SymmetrySettings,
   type Vec3Tuple,
 } from '../types.ts';
 
@@ -65,6 +70,57 @@ export const HAIR_BOUNDS = {
   strandCount: { min: 8, max: 48 },
   scalpOffset: { min: 0.002, max: 0.025 },
 } as const;
+
+export const ANATOMY_BOUNDS = {
+  bustSize: { min: -1, max: 1.5 },
+  bustLift: { min: -1, max: 1 },
+  bustSpacing: { min: -1, max: 1 },
+  underbustCrease: { min: 0, max: 1 },
+  waistTaper: { min: -1, max: 1 },
+  gluteVolume: { min: -1, max: 1 },
+  thighFullness: { min: -1, max: 1 },
+  calfDefinition: { min: -1, max: 1 },
+  upperArmTone: { min: -1, max: 1 },
+  forearmTone: { min: -1, max: 1 },
+} as const;
+
+export function createDefaultAnatomyParams(): AnatomyParams {
+  return {
+    bustSize: 0,
+    bustLift: 0,
+    bustSpacing: 0,
+    underbustCrease: 0.5,
+    waistTaper: 0,
+    gluteVolume: 0,
+    thighFullness: 0,
+    calfDefinition: 0,
+    upperArmTone: 0,
+    forearmTone: 0,
+  };
+}
+
+export function createDefaultSymmetrySettings(): SymmetrySettings {
+  return {
+    body: true,
+    face: true,
+    hair: true,
+    clothing: true,
+  };
+}
+
+export function createDefaultSculptParams(): SculptParams {
+  return { deltas: [] };
+}
+
+export function createDefaultPoseIkState(): PoseIkState {
+  return {
+    enabled: false,
+    handLTarget: [0.42, 1.05, 0.25],
+    handRTarget: [-0.42, 1.05, 0.25],
+    eyeAimEnabled: false,
+    eyeAimTarget: [0, 1.65, 1.0],
+  };
+}
 
 export function createDefaultHairParams(): HairParams {
   return {
@@ -235,14 +291,19 @@ export function createDefaultRecipe(archetypeMeta: RecipeArchetypeMeta): Charact
       hipWidth: 1.0,
       headScale: 1.0,
     },
+    anatomy: createDefaultAnatomyParams(),
     face: createDefaultFaceParams(eyePivotOffset),
     hair: createDefaultHairParams(),
+    symmetry: createDefaultSymmetrySettings(),
+    sculpt: createDefaultSculptParams(),
+    subdivLevel: 0,
     materials: { ...DEFAULT_ANIME_PALETTE },
     pose: {
       enabled: false,
       skinningMode: 'lbs',
       clipName: 'idle',
       timeSec: 0,
+      ik: createDefaultPoseIkState(),
     },
     export: {
       outlinePacking: 'texcoord',
@@ -273,6 +334,18 @@ export function cloneRecipe(recipe: CharacterRecipe): CharacterRecipe {
       shoulderWidth: recipe.proportions.shoulderWidth,
       hipWidth: recipe.proportions.hipWidth,
       headScale: recipe.proportions.headScale,
+    },
+    anatomy: {
+      bustSize: recipe.anatomy.bustSize,
+      bustLift: recipe.anatomy.bustLift,
+      bustSpacing: recipe.anatomy.bustSpacing,
+      underbustCrease: recipe.anatomy.underbustCrease,
+      waistTaper: recipe.anatomy.waistTaper,
+      gluteVolume: recipe.anatomy.gluteVolume,
+      thighFullness: recipe.anatomy.thighFullness,
+      calfDefinition: recipe.anatomy.calfDefinition,
+      upperArmTone: recipe.anatomy.upperArmTone,
+      forearmTone: recipe.anatomy.forearmTone,
     },
     face: {
       shape: {
@@ -311,6 +384,16 @@ export function cloneRecipe(recipe: CharacterRecipe): CharacterRecipe {
       scalpOffset: recipe.hair.scalpOffset,
       mirrorSymmetry: recipe.hair.mirrorSymmetry,
     },
+    symmetry: {
+      body: recipe.symmetry.body,
+      face: recipe.symmetry.face,
+      hair: recipe.symmetry.hair,
+      clothing: recipe.symmetry.clothing,
+    },
+    sculpt: {
+      deltas: recipe.sculpt.deltas.map((d) => [d[0], d[1], d[2], d[3]] as SparseSculptDelta),
+    },
+    subdivLevel: recipe.subdivLevel,
     materials: {
       skinBase: recipe.materials.skinBase,
       skinShadow: recipe.materials.skinShadow,
@@ -330,6 +413,15 @@ export function cloneRecipe(recipe: CharacterRecipe): CharacterRecipe {
       skinningMode: recipe.pose.skinningMode,
       clipName: recipe.pose.clipName,
       timeSec: recipe.pose.timeSec,
+      ik: recipe.pose.ik
+        ? {
+            enabled: recipe.pose.ik.enabled,
+            handLTarget: [...recipe.pose.ik.handLTarget],
+            handRTarget: [...recipe.pose.ik.handRTarget],
+            eyeAimEnabled: recipe.pose.ik.eyeAimEnabled,
+            eyeAimTarget: [...recipe.pose.ik.eyeAimTarget],
+          }
+        : createDefaultPoseIkState(),
     },
     export: {
       outlinePacking: recipe.export.outlinePacking,
@@ -402,6 +494,29 @@ export function validateRecipe(value: unknown): CharacterRecipe {
       PROPORTION_BOUNDS.headScale.max,
     ),
   };
+
+  // Backward-compatible anatomy section (defaults if omitted)
+  let anatomy: AnatomyParams;
+  if (value.anatomy === undefined) {
+    anatomy = createDefaultAnatomyParams();
+  } else {
+    if (!isRecord(value.anatomy)) {
+      throw new Error('Invalid recipe field "anatomy": expected object');
+    }
+    const dAnat = createDefaultAnatomyParams();
+    anatomy = {
+      bustSize: assertBoundedNumber(value.anatomy.bustSize ?? dAnat.bustSize, 'anatomy.bustSize', ANATOMY_BOUNDS.bustSize.min, ANATOMY_BOUNDS.bustSize.max),
+      bustLift: assertBoundedNumber(value.anatomy.bustLift ?? dAnat.bustLift, 'anatomy.bustLift', ANATOMY_BOUNDS.bustLift.min, ANATOMY_BOUNDS.bustLift.max),
+      bustSpacing: assertBoundedNumber(value.anatomy.bustSpacing ?? dAnat.bustSpacing, 'anatomy.bustSpacing', ANATOMY_BOUNDS.bustSpacing.min, ANATOMY_BOUNDS.bustSpacing.max),
+      underbustCrease: assertBoundedNumber(value.anatomy.underbustCrease ?? dAnat.underbustCrease, 'anatomy.underbustCrease', ANATOMY_BOUNDS.underbustCrease.min, ANATOMY_BOUNDS.underbustCrease.max),
+      waistTaper: assertBoundedNumber(value.anatomy.waistTaper ?? dAnat.waistTaper, 'anatomy.waistTaper', ANATOMY_BOUNDS.waistTaper.min, ANATOMY_BOUNDS.waistTaper.max),
+      gluteVolume: assertBoundedNumber(value.anatomy.gluteVolume ?? dAnat.gluteVolume, 'anatomy.gluteVolume', ANATOMY_BOUNDS.gluteVolume.min, ANATOMY_BOUNDS.gluteVolume.max),
+      thighFullness: assertBoundedNumber(value.anatomy.thighFullness ?? dAnat.thighFullness, 'anatomy.thighFullness', ANATOMY_BOUNDS.thighFullness.min, ANATOMY_BOUNDS.thighFullness.max),
+      calfDefinition: assertBoundedNumber(value.anatomy.calfDefinition ?? dAnat.calfDefinition, 'anatomy.calfDefinition', ANATOMY_BOUNDS.calfDefinition.min, ANATOMY_BOUNDS.calfDefinition.max),
+      upperArmTone: assertBoundedNumber(value.anatomy.upperArmTone ?? dAnat.upperArmTone, 'anatomy.upperArmTone', ANATOMY_BOUNDS.upperArmTone.min, ANATOMY_BOUNDS.upperArmTone.max),
+      forearmTone: assertBoundedNumber(value.anatomy.forearmTone ?? dAnat.forearmTone, 'anatomy.forearmTone', ANATOMY_BOUNDS.forearmTone.min, ANATOMY_BOUNDS.forearmTone.max),
+    };
+  }
 
   // Backward-compatible face section (defaults populated if omitted in M1 v2 JSON)
   let face: FaceParams;
@@ -607,6 +722,57 @@ export function validateRecipe(value: unknown): CharacterRecipe {
     };
   }
 
+  // Backward-compatible symmetry, sculpt, subdivLevel
+  let symmetry: SymmetrySettings;
+  if (value.symmetry === undefined) {
+    symmetry = createDefaultSymmetrySettings();
+  } else {
+    if (!isRecord(value.symmetry)) {
+      throw new Error('Invalid recipe field "symmetry": expected object');
+    }
+    const dSym = createDefaultSymmetrySettings();
+    symmetry = {
+      body: value.symmetry.body === undefined ? dSym.body : assertBoolean(value.symmetry.body, 'symmetry.body'),
+      face: value.symmetry.face === undefined ? dSym.face : assertBoolean(value.symmetry.face, 'symmetry.face'),
+      hair: value.symmetry.hair === undefined ? dSym.hair : assertBoolean(value.symmetry.hair, 'symmetry.hair'),
+      clothing: value.symmetry.clothing === undefined ? dSym.clothing : assertBoolean(value.symmetry.clothing, 'symmetry.clothing'),
+    };
+  }
+
+  let sculpt: SculptParams;
+  if (value.sculpt === undefined) {
+    sculpt = createDefaultSculptParams();
+  } else {
+    if (!isRecord(value.sculpt) || !Array.isArray(value.sculpt.deltas)) {
+      throw new Error('Invalid recipe field "sculpt.deltas": expected array');
+    }
+    const deltas: SparseSculptDelta[] = [];
+    for (let i = 0; i < value.sculpt.deltas.length; i++) {
+      const entry = value.sculpt.deltas[i];
+      if (
+        !Array.isArray(entry) ||
+        entry.length !== 4 ||
+        !Number.isInteger(entry[0]) ||
+        entry[0] < 0 ||
+        typeof entry[1] !== 'number' || !Number.isFinite(entry[1]) ||
+        typeof entry[2] !== 'number' || !Number.isFinite(entry[2]) ||
+        typeof entry[3] !== 'number' || !Number.isFinite(entry[3])
+      ) {
+        throw new Error(`Invalid sculpt delta entry at index ${i}`);
+      }
+      deltas.push([entry[0], entry[1], entry[2], entry[3]]);
+    }
+    sculpt = { deltas };
+  }
+
+  let subdivLevel: 0 | 1 | 2 = 0;
+  if (value.subdivLevel !== undefined) {
+    if (value.subdivLevel !== 0 && value.subdivLevel !== 1 && value.subdivLevel !== 2) {
+      throw new Error(`Invalid recipe field "subdivLevel": expected 0 | 1 | 2, got ${String(value.subdivLevel)}`);
+    }
+    subdivLevel = value.subdivLevel;
+  }
+
   if (!isRecord(value.materials)) {
     throw new Error('Invalid recipe field "materials": expected object');
   }
@@ -688,11 +854,27 @@ export function validateRecipe(value: unknown): CharacterRecipe {
   if (typeof timeSec !== 'number' || !Number.isFinite(timeSec) || timeSec < 0) {
     throw new Error('Invalid recipe field "pose.timeSec": expected non-negative finite number');
   }
+  let ik: PoseIkState = createDefaultPoseIkState();
+  if (value.pose.ik !== undefined) {
+    if (!isRecord(value.pose.ik)) {
+      throw new Error('Invalid recipe field "pose.ik": expected object');
+    }
+    const dIk = createDefaultPoseIkState();
+    ik = {
+      enabled: value.pose.ik.enabled === undefined ? dIk.enabled : assertBoolean(value.pose.ik.enabled, 'pose.ik.enabled'),
+      handLTarget: value.pose.ik.handLTarget === undefined ? dIk.handLTarget : assertVec3Tuple(value.pose.ik.handLTarget, 'pose.ik.handLTarget'),
+      handRTarget: value.pose.ik.handRTarget === undefined ? dIk.handRTarget : assertVec3Tuple(value.pose.ik.handRTarget, 'pose.ik.handRTarget'),
+      eyeAimEnabled: value.pose.ik.eyeAimEnabled === undefined ? dIk.eyeAimEnabled : assertBoolean(value.pose.ik.eyeAimEnabled, 'pose.ik.eyeAimEnabled'),
+      eyeAimTarget: value.pose.ik.eyeAimTarget === undefined ? dIk.eyeAimTarget : assertVec3Tuple(value.pose.ik.eyeAimTarget, 'pose.ik.eyeAimTarget'),
+    };
+  }
+
   const pose: PosePreviewState = {
     enabled: assertBoolean(value.pose.enabled, 'pose.enabled'),
     skinningMode,
     clipName,
     timeSec,
+    ik,
   };
 
   if (!isRecord(value.export)) {
@@ -718,8 +900,12 @@ export function validateRecipe(value: unknown): CharacterRecipe {
     schemaVersion: RECIPE_SCHEMA_VERSION,
     archetype,
     proportions,
+    anatomy,
     face,
     hair,
+    symmetry,
+    sculpt,
+    subdivLevel,
     materials,
     pose,
     export: exportSettings,
@@ -757,6 +943,37 @@ export function recipesEqual(a: CharacterRecipe, b: CharacterRecipe): boolean {
     a.proportions.shoulderWidth === b.proportions.shoulderWidth &&
     a.proportions.hipWidth === b.proportions.hipWidth &&
     a.proportions.headScale === b.proportions.headScale &&
+    a.anatomy.bustSize === b.anatomy.bustSize &&
+    a.anatomy.bustLift === b.anatomy.bustLift &&
+    a.anatomy.bustSpacing === b.anatomy.bustSpacing &&
+    a.anatomy.underbustCrease === b.anatomy.underbustCrease &&
+    a.anatomy.waistTaper === b.anatomy.waistTaper &&
+    a.anatomy.gluteVolume === b.anatomy.gluteVolume &&
+    a.anatomy.thighFullness === b.anatomy.thighFullness &&
+    a.anatomy.calfDefinition === b.anatomy.calfDefinition &&
+    a.anatomy.upperArmTone === b.anatomy.upperArmTone &&
+    a.anatomy.forearmTone === b.anatomy.forearmTone &&
+    a.symmetry.body === b.symmetry.body &&
+    a.symmetry.face === b.symmetry.face &&
+    a.symmetry.hair === b.symmetry.hair &&
+    a.symmetry.clothing === b.symmetry.clothing &&
+    a.subdivLevel === b.subdivLevel &&
+    a.sculpt.deltas.length === b.sculpt.deltas.length &&
+    a.sculpt.deltas.every((d, i) => {
+      const o = b.sculpt.deltas[i];
+      return d[0] === o[0] && d[1] === o[1] && d[2] === o[2] && d[3] === o[3];
+    }) &&
+    (a.pose.ik?.enabled ?? false) === (b.pose.ik?.enabled ?? false) &&
+    (a.pose.ik?.eyeAimEnabled ?? false) === (b.pose.ik?.eyeAimEnabled ?? false) &&
+    (a.pose.ik?.handLTarget[0] ?? 0) === (b.pose.ik?.handLTarget[0] ?? 0) &&
+    (a.pose.ik?.handLTarget[1] ?? 0) === (b.pose.ik?.handLTarget[1] ?? 0) &&
+    (a.pose.ik?.handLTarget[2] ?? 0) === (b.pose.ik?.handLTarget[2] ?? 0) &&
+    (a.pose.ik?.handRTarget[0] ?? 0) === (b.pose.ik?.handRTarget[0] ?? 0) &&
+    (a.pose.ik?.handRTarget[1] ?? 0) === (b.pose.ik?.handRTarget[1] ?? 0) &&
+    (a.pose.ik?.handRTarget[2] ?? 0) === (b.pose.ik?.handRTarget[2] ?? 0) &&
+    (a.pose.ik?.eyeAimTarget[0] ?? 0) === (b.pose.ik?.eyeAimTarget[0] ?? 0) &&
+    (a.pose.ik?.eyeAimTarget[1] ?? 0) === (b.pose.ik?.eyeAimTarget[1] ?? 0) &&
+    (a.pose.ik?.eyeAimTarget[2] ?? 0) === (b.pose.ik?.eyeAimTarget[2] ?? 0) &&
     a.face.shape.jawWidth === b.face.shape.jawWidth &&
     a.face.shape.chinLength === b.face.shape.chinLength &&
     a.face.shape.cheekFullness === b.face.shape.cheekFullness &&
