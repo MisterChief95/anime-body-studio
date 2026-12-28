@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadTestArchetypeFixture } from './fixtures/TestArchetypeBuilder.ts';
 import { loadArchetype } from '../src/core/archetypes/ArchetypeLoader.ts';
+import { createProceduralTestAnimation } from '../src/core/io/GltfPacker.ts';
 import { findJointByPriority } from '../src/core/rig/JointLookup.ts';
 import { applyProportionsAndBake } from '../src/core/rig/Skeleton.ts';
 import { createDefaultRecipe } from '../src/core/io/RecipeSchema.ts';
@@ -38,9 +39,20 @@ test('joint lookup prefers Hips over Root and Chest over Spine', () => {
 test('height scales the hips above a ground-level Root', () => {
   const { manifest, bundle } = loadWithGroundRoot();
   const proportions = createDefaultRecipe(manifest).proportions;
-  const hipsY = (height: number) =>
+  const jointY = (height: number, name: string) =>
     applyProportionsAndBake(bundle, { ...proportions, height }, false).joints.find(
-      (j) => j.name === 'Hips',
+      (j) => j.name === name,
     )!.restWorldPos[1];
+  // Unscaled hips would push the feet underground, and re-grounding would lift Root to hide it.
+  assert.ok(Math.abs(jointY(1.2, 'Root')) < 0.03, `Root left the ground: ${jointY(1.2, 'Root')}`);
+  const hipsY = (height: number) => jointY(height, 'Hips');
   assert.ok(Math.abs(hipsY(1.2) / hipsY(1) - 1.2) < 0.02, `${hipsY(1)} -> ${hipsY(1.2)}`);
+});
+
+test('the wave clip drives the upper arm, not the shoulder', () => {
+  const { joints } = loadWithGroundRoot().bundle;
+  const animated = createProceduralTestAnimation(joints, 'wave').channels.map(
+    (c) => joints[c.jointIndex].name,
+  );
+  assert.equal(animated[0], 'UpperArm_L');
 });

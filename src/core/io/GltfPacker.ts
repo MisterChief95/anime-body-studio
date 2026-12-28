@@ -263,7 +263,13 @@ export function createProceduralTestAnimation(
   }
 
   // Wave clip: animate shoulder/upper arm + optional forearm/elbow
-  const armIdx = findJoint(Math.min(1, joints.length - 1), /upper_?arm_?l|shoulder_?l|arm_?l|upperarm/i);
+  const armIdx = findJoint(
+    Math.min(1, joints.length - 1),
+    /upper_?arm_?l/i,
+    /upperarm/i,
+    /^arm_?l/i,
+    /shoulder_?l/i,
+  );
   const armJoint = joints[armIdx];
   const armBase = normalizeQuatTuple(armJoint.restLocalRot);
   const armAngles = [0, 0.45, 0.75, 0.45, 0];
