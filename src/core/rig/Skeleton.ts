@@ -212,7 +212,6 @@ export function applyProportionsAndBake(
   // 1. Extract original world positions & orientations from source joints
   const origWorldMats = composeWorldMatrices(bundle.joints);
   const origWorldPos = new Float32Array(jointCount * 3);
-  const origWorldQuats = new Float32Array(jointCount * 4);
   const origWorldInvQuats = new Float32Array(jointCount * 4);
   const qTmp = new Float32Array(4);
 
@@ -224,7 +223,6 @@ export function applyProportionsAndBake(
     origWorldPos[pOff + 2] = origWorldMats[mOff + 14];
 
     mat4ToQuat(origWorldMats, mOff, qTmp);
-    origWorldQuats.set(qTmp, j * 4);
     quatConjugate(qTmp, origWorldInvQuats.subarray(j * 4, j * 4 + 4));
   }
 
