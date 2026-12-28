@@ -138,8 +138,9 @@ export function buildLoftedSkirt(
       const b = grid[r][s + 1];
       const c = grid[r + 1][s + 1];
       const d = grid[r + 1][s];
-      quads.push(d, c, b, a);
-      indices.push(d, c, b, d, b, a);
+      // theta decreases with s (PI -> -PI), so (a -> b) x (a -> d) points outward (+Z at front)
+      quads.push(a, b, c, d);
+      indices.push(a, b, c, a, c, d);
     }
   }
 

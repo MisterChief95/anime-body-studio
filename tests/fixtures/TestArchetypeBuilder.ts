@@ -8,8 +8,8 @@ import {
   type MorphTargetDef,
   type QuatTuple,
   type Vec3Tuple,
-} from '../types.ts';
-import { packArchetype, type RawArchetypeInput } from './ArchetypeFormat.ts';
+} from '../../src/core/types.ts';
+import { packArchetype, type RawArchetypeInput } from '../../src/core/archetypes/ArchetypeFormat.ts';
 
 function normalizeF32(v: number): number {
   const f = Math.fround(v);
@@ -1123,5 +1123,25 @@ export function buildPlaceholderArchetype(): {
     manifest,
     binary,
     mirrorVert: new Int32Array(m.mirrorVert),
+  };
+}
+
+let cachedFixture: { manifest: ArchetypeManifest; binary: ArrayBuffer } | null = null;
+
+/**
+ * Returns a fresh copy of the synthetic test archetype fixture (`placeholder_v1`)
+ * strictly for unit/integration tests without shipping any placeholder asset in `assets/`.
+ */
+export function loadTestArchetypeFixture(): {
+  manifest: ArchetypeManifest;
+  binary: ArrayBuffer;
+} {
+  if (!cachedFixture) {
+    const built = buildPlaceholderArchetype();
+    cachedFixture = { manifest: built.manifest, binary: built.binary };
+  }
+  return {
+    manifest: structuredClone(cachedFixture.manifest),
+    binary: cachedFixture.binary.slice(0),
   };
 }

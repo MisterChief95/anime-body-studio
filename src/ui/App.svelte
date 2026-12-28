@@ -173,8 +173,10 @@
   let triCount = $state(0);
   let evalTimeMs = $state(0);
 
-  let statusMessage = $state('Initializing WebGPU viewport & CoreWorker...');
+  let statusMessage = $state('No base mesh loaded — drop .arch.json + .arch.bin or click Load .arch');
   let errorMessage = $state<string | null>(null);
+  let hasArchetype = $state(false);
+  let loadSeq = 0;
   let isExporting = $state(false);
   let isDragOverViewport = $state(false);
 
@@ -636,10 +638,12 @@
 
   async function loadCustomArchetypeFiles(files: FileList | File[]): Promise<void> {
     if (!workerClient) return;
+    const seq = ++loadSeq;
     try {
-      statusMessage = 'Loading custom archetype...';
+      statusMessage = 'Loading archetype...';
       errorMessage = null;
       const loaded = await workerClient.loadArchetypeFromFiles(files);
+      if (seq !== loadSeq) return;
       baseArchetypeMeta = {
         id: loaded.manifest.id,
         version: loaded.manifest.version,
@@ -652,9 +656,12 @@
       historyTick++;
       recipe = history.getCurrent();
       posePlaying = false;
+      hasArchetype = true;
       viewport?.setPalette(recipe.materials);
+      viewport?.setClothingColors(recipe.clothing.topColor, recipe.clothing.bottomColor);
       statusMessage = `Loaded archetype ${loaded.manifest.id}@${loaded.manifest.version}`;
     } catch (err) {
+      if (seq !== loadSeq) return;
       errorMessage = err instanceof Error ? err.message : String(err);
     }
   }
@@ -719,7 +726,8 @@
     const client = new WorkerClient({
       onReady: (info) => {
         if (disposed) return;
-        statusMessage = `Archetype ready (${info.vertCount} quads verts, ${info.jointCount} joints)`;
+        hasArchetype = true;
+        statusMessage = `Archetype ready (${info.vertCount} verts, ${info.jointCount} joints)`;
         errorMessage = null;
       },
       onSnapshot: (snapshot) => {
@@ -742,27 +750,16 @@
         const backend = await vp.init();
         if (disposed) return;
         backendName = backend;
-
-        const loaded = await client.loadDefaultArchetype();
-        if (disposed) return;
-
-        baseArchetypeMeta = {
-          id: loaded.manifest.id,
-          version: loaded.manifest.version,
-          topologyHash: loaded.manifest.topologyHash,
-          tagsHash: loaded.manifest.tagsHash,
-          eyePivotOffset: [...loaded.manifest.eyePivotOffset],
-        };
-        history = new RecipeHistory(loaded.recipe);
-        dragGuard = new DragSessionGuard(history);
-        historyTick++;
-        recipe = history.getCurrent();
-        vp.setPalette(recipe.materials);
-        vp.setOutlineEnabled(outlineEnabled);
-        vp.setOutlineThickness(outlineThickness);
-        vp.setShadingMode(shadingMode);
-        vp.setFlipOutlineV(shaderFlipOutlineV);
-        statusMessage = `Ready (${backend})`;
+        vp.setPalette(untrack(() => recipe.materials));
+        vp.setClothingColors(
+          untrack(() => recipe.clothing.topColor),
+          untrack(() => recipe.clothing.bottomColor),
+        );
+        vp.setOutlineEnabled(untrack(() => outlineEnabled));
+        vp.setOutlineThickness(untrack(() => outlineThickness));
+        vp.setShadingMode(untrack(() => shadingMode));
+        vp.setFlipOutlineV(untrack(() => shaderFlipOutlineV));
+        statusMessage = `Ready (${backend}) — load an .arch bundle to begin`;
       } catch (err) {
         if (disposed) return;
         errorMessage = err instanceof Error ? err.message : String(err);
@@ -945,6 +942,12 @@
           <span class="status-chip error">{errorMessage}</span>
         {/if}
       </div>
+
+      {#if !hasArchetype && !isDragOverViewport}
+        <div class="drop-overlay">
+          No base mesh loaded — drop an .arch.json + .arch.bin bundle here or click Load .arch
+        </div>
+      {/if}
 
       {#if isDragOverViewport}
         <div class="drop-overlay">

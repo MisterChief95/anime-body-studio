@@ -31,15 +31,15 @@ import { applyLimbAnatomy } from '../mesh/LimbAnatomy.ts';
 import { faceOf } from '../mesh/QuadMesh.ts';
 import { buildRenderVertexTable } from '../mesh/RenderVertexTable.ts';
 import { applySculptField } from '../mesh/SculptField.ts';
-import { subdivideMorphTargets, subdivideQuadMesh } from '../mesh/Subdiv.ts';
+import { subdivideQuadMeshAndMorphs } from '../mesh/Subdiv.ts';
 import { triangulateQuadMesh } from '../mesh/Triangulate.ts';
 import { computeRenderGeometryAttributes, computeVertexNormals } from '../mesh/Normals.ts';
 import { createProceduralTestAnimation, packGlb, type GlbMorphTargetInput } from '../io/GltfPacker.ts';
 import { exportQuadObj, type QuadObjLayerInput } from '../io/QuadObjExporter.ts';
-import { packVrm, type VrmMetaInput } from '../io/VrmPacker.ts';
+import { buildGltfMaterialGroups, packVrm, type VrmMetaInput } from '../io/VrmPacker.ts';
 import { applyArmTwoBoneIkToPose, solveEyeAim } from '../rig/IK.ts';
-import { synthesizeExportRigProfile } from '../rig/RigProfile.ts';
-import { applyProportionsAndBake, type BakedCharacterRest } from '../rig/Skeleton.ts';
+import { bindSecondaryRigWeights, synthesizeExportRigProfile } from '../rig/RigProfile.ts';
+import { applyProportionsAndBake, bakeTPoseInPlace, type BakedCharacterRest } from '../rig/Skeleton.ts';
 import { evaluateTestPose, skinMeshDqs, skinMeshLbs } from '../rig/Skinning.ts';
 
 export interface RenderSnapshotBuffers {
@@ -469,19 +469,24 @@ export class CharacterStack {
     if (!this.bundle) {
       throw new Error('CharacterStack: no archetype loaded (call loadArchetype first)');
     }
-    const baked = applyProportionsAndBake(this.bundle, recipe.proportions, bakeTPose);
+    // Apply proportions, anatomy, face shape, and sculpt deltas in bind pose FIRST,
+    // then bake A->T pose so A-pose sculpt deltas rotate cleanly with the arms/hands.
+    const baked = applyProportionsAndBake(this.bundle, recipe.proportions, false);
     applyLimbAnatomy(baked.mesh, baked.joints, recipe.anatomy, recipe.symmetry.body);
     applyFaceShapeDeformation(baked.mesh, baked.joints, recipe.face.shape);
     applySculptField(baked.mesh, recipe.sculpt, recipe.symmetry.body);
     const adaptedMorphs = adaptMorphsTangentSpace(this.bundle.mesh, baked.mesh, this.bundle.morphs);
     const standardMorphs = ensureStandardExpressionMorphs(baked.mesh, baked.joints, adaptedMorphs);
 
+    if (bakeTPose && this.bundle.manifest.bindPose === 'a_pose') {
+      bakeTPoseInPlace(baked.mesh, baked.joints, standardMorphs, this.bundle.manifest.bindPose);
+    }
+
     if (recipe.subdivLevel > 0) {
-      const subMesh = subdivideQuadMesh(baked.mesh, recipe.subdivLevel);
-      const subMorphs = subdivideMorphTargets(baked.mesh, recipe.subdivLevel, standardMorphs);
+      const sub = subdivideQuadMeshAndMorphs(baked.mesh, recipe.subdivLevel, standardMorphs);
       return {
-        rest: { mesh: subMesh, joints: baked.joints, morphs: subMorphs },
-        topo: this.buildTopoCacheForMesh(subMesh),
+        rest: { mesh: sub.mesh, joints: baked.joints, morphs: sub.morphs },
+        topo: this.buildTopoCacheForMesh(sub.mesh),
       };
     }
 
@@ -702,8 +707,9 @@ export class CharacterStack {
       return { renderVertCount: 0, indexCount: 0 };
     }
     const { rest: baked, topo } = this.ensureBakedState(recipe);
-    const hair = this.ensureHair(recipe, baked, false, recipe.export.flipOutlineV);
-    const clothing = this.ensureClothing(recipe, baked, false, recipe.export.flipOutlineV);
+    // Keep viewport buffers unflipped; diagnostic V-flip is applied solely by AnimeToonTSL shader uniform.
+    const hair = this.ensureHair(recipe, baked, false, false);
+    const clothing = this.ensureClothing(recipe, baked, false, false);
     const cull = cullOccludedBodyFaces(
       baked.mesh,
       topo.indices,
@@ -744,8 +750,9 @@ export class CharacterStack {
     }
 
     const { rest: baked, topo } = this.ensureBakedState(recipe);
-    const hair = this.ensureHair(recipe, baked, false, recipe.export.flipOutlineV);
-    const clothing = this.ensureClothing(recipe, baked, false, recipe.export.flipOutlineV);
+    // Keep viewport buffers unflipped; diagnostic V-flip is applied solely by AnimeToonTSL shader uniform.
+    const hair = this.ensureHair(recipe, baked, false, false);
+    const clothing = this.ensureClothing(recipe, baked, false, false);
     const cull = cullOccludedBodyFaces(
       baked.mesh,
       topo.indices,
@@ -858,7 +865,7 @@ export class CharacterStack {
       activeMesh,
       table,
       baseIndices,
-      recipe.export.flipOutlineV,
+      false,
       recipe.materials.faceNormalTransfer,
     );
 
@@ -1217,6 +1224,16 @@ export class CharacterStack {
         )
       : undefined;
 
+    const { materialDefs, primitiveGroups } = buildGltfMaterialGroups(
+      merged.indices,
+      merged.triangleMaterials,
+      recipe.materials,
+      {
+        topColor: recipe.clothing.topColor,
+        bottomColor: recipe.clothing.bottomColor,
+      },
+    );
+
     return packGlb({
       meshName: `${this.bundle.manifest.id}_Body`,
       positions: merged.positions,
@@ -1234,6 +1251,8 @@ export class CharacterStack {
       exportSettings: recipe.export,
       controlRigMeta,
       testAnimation,
+      materialDefs,
+      primitiveGroups,
     });
   }
 
@@ -1294,6 +1313,22 @@ export class CharacterStack {
       includeTwistConstraints: recipe.export.includeTwistConstraints ?? true,
     });
 
+    const hairVertCount = hair ? hair.vertCount : 0;
+    const clothVertCount = clothing ? clothing.vertCount : 0;
+    bindSecondaryRigWeights({
+      bodyMesh: baked.mesh,
+      bodyTable: topo.table,
+      positions: merged.positions,
+      boneIndices: merged.boneIndices,
+      boneWeights: merged.boneWeights,
+      rigProfile,
+      hairStartVert: topo.table.renderVertCount,
+      hairVertCount,
+      clothStartVert: topo.table.renderVertCount + hairVertCount,
+      clothVertCount,
+      clothMaterialSlots: clothing ? clothing.materialSlots : undefined,
+    });
+
     return packVrm({
       meshName: `${this.bundle.manifest.id}_Body`,
       positions: merged.positions,
@@ -1344,11 +1379,7 @@ export class CharacterStack {
 
     const extraLayers: QuadObjLayerInput[] = [];
     if (hair) {
-      const quadTriIndices = hair.quadCount * 6;
-      const extraTris =
-        hair.indexCount > quadTriIndices
-          ? hair.indices.subarray(quadTriIndices)
-          : undefined;
+      const extraTris = hair.extraTris.length > 0 ? hair.extraTris : undefined;
       extraLayers.push({
         name: `${this.bundle.manifest.id}_Hair`,
         materialName: 'AnimeHair',

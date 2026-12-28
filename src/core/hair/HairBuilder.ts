@@ -29,6 +29,8 @@ export interface HairGeometryOutput {
   indices: Uint32Array;
   /** Quad face indices (length = quadCount * 4) for future lossless quad .obj export. */
   quads: Uint32Array;
+  /** Standalone non-quad tip triangles emitted via addTri() (not interleaved quad tris). */
+  extraTris: Uint32Array;
   boneIndices: Uint16Array;
   boneWeights: Float32Array;
   materialSlots: Float32Array;
@@ -54,6 +56,7 @@ class HairMeshAccumulator {
   boneWeights: number[] = [];
   indices: number[] = [];
   quads: number[] = [];
+  extraTris: number[] = [];
 
   get vertCount(): number {
     return this.positions.length / 3;
@@ -86,6 +89,7 @@ class HairMeshAccumulator {
 
   addTri(a: number, b: number, c: number): void {
     this.indices.push(a, b, c);
+    this.extraTris.push(a, b, c);
   }
 }
 
@@ -636,6 +640,7 @@ function finalizeHairAttributes(
     outlineParams,
     indices,
     quads,
+    extraTris: new Uint32Array(acc.extraTris),
     boneIndices,
     boneWeights,
     materialSlots,

@@ -9,7 +9,7 @@ import {
 import { applyProportionsAndBake } from '../rig/Skeleton.ts';
 import { applyLimbAnatomy } from './LimbAnatomy.ts';
 import { computeVertexNormals } from './Normals.ts';
-import { buildQuadMesh, nextHe } from './QuadMesh.ts';
+import { buildQuadMesh, DEFAULT_SYMMETRY_EPS, nextHe } from './QuadMesh.ts';
 import { verifyMeshSymmetry } from './Symmetry.ts';
 
 const CREASE_THRESHOLD = Math.fround(0.5);
@@ -370,7 +370,7 @@ export function subdivideQuadMeshOnce(mesh: QuadMesh): QuadMesh {
     outlineWidth: newOutlineWidth,
     faceNormalBlend: newFaceNormalBlend,
     faceParentBase: newFaceParentBase,
-    symmetryEps: Math.fround(1e-3),
+    symmetryEps: DEFAULT_SYMMETRY_EPS,
   });
   computeVertexNormals(subMesh);
   return subMesh;
@@ -384,6 +384,77 @@ export function subdivideQuadMesh(mesh: QuadMesh, level: 0 | 1 | 2): QuadMesh {
   return current;
 }
 
+function subdivideMorphsOnce(
+  curMesh: QuadMesh,
+  edges: readonly SubdivEdge[],
+  morphs: readonly MorphTargetDef[],
+): MorphTargetDef[] {
+  const vCount = curMesh.vertCount;
+  const fCount = curMesh.faceCount;
+  const eCount = edges.length;
+  const nextVCount = vCount + fCount + eCount;
+
+  return morphs.map((m) => {
+    const out = new Float32Array(nextVCount * 3);
+    out.set(m.deltas.subarray(0, vCount * 3), 0);
+
+    for (let f = 0; f < fCount; f++) {
+      const b = f * 4;
+      const v0 = curMesh.heVert[b];
+      const v1 = curMesh.heVert[b + 1];
+      const v2 = curMesh.heVert[b + 2];
+      const v3 = curMesh.heVert[b + 3];
+      const fo = (vCount + f) * 3;
+      for (let k = 0; k < 3; k++) {
+        out[fo + k] =
+          0.25 *
+          (m.deltas[v0 * 3 + k] +
+            m.deltas[v1 * 3 + k] +
+            m.deltas[v2 * 3 + k] +
+            m.deltas[v3 * 3 + k]);
+      }
+    }
+
+    for (let eIdx = 0; eIdx < eCount; eIdx++) {
+      const e = edges[eIdx];
+      const eo = (vCount + fCount + eIdx) * 3;
+      for (let k = 0; k < 3; k++) {
+        out[eo + k] = 0.5 * (m.deltas[e.u * 3 + k] + m.deltas[e.v * 3 + k]);
+      }
+    }
+
+    return { name: m.name, deltas: out };
+  });
+}
+
+/**
+ * Single-pass Catmull-Clark subdivision of both mesh and morph targets so
+ * intermediate subdivided meshes are built strictly once.
+ */
+export function subdivideQuadMeshAndMorphs(
+  baseMesh: QuadMesh,
+  level: 0 | 1 | 2,
+  morphs: readonly MorphTargetDef[],
+): { mesh: QuadMesh; morphs: MorphTargetDef[] } {
+  if (level === 0) {
+    return {
+      mesh: baseMesh,
+      morphs: morphs.map((m) => ({ name: m.name, deltas: new Float32Array(m.deltas) })),
+    };
+  }
+  let curMesh = baseMesh;
+  let curMorphs: MorphTargetDef[] = morphs.map((m) => ({
+    name: m.name,
+    deltas: new Float32Array(m.deltas),
+  }));
+  for (let l = 0; l < level; l++) {
+    const { edges } = collectEdges(curMesh);
+    curMorphs = subdivideMorphsOnce(curMesh, edges, curMorphs);
+    curMesh = subdivideQuadMeshOnce(curMesh);
+  }
+  return { mesh: curMesh, morphs: curMorphs };
+}
+
 /**
  * Linearly subdivides morph target deltas to match Catmull-Clark subdivided vertex ordering.
  */
@@ -392,61 +463,7 @@ export function subdivideMorphTargets(
   level: 0 | 1 | 2,
   morphs: readonly MorphTargetDef[],
 ): MorphTargetDef[] {
-  if (level === 0 || morphs.length === 0) {
-    return morphs.map((m) => ({ name: m.name, deltas: new Float32Array(m.deltas) }));
-  }
-
-  let curMesh = baseMesh;
-  let curMorphs: MorphTargetDef[] = morphs.map((m) => ({
-    name: m.name,
-    deltas: new Float32Array(m.deltas),
-  }));
-
-  for (let l = 0; l < level; l++) {
-    const { edges } = collectEdges(curMesh);
-    const vCount = curMesh.vertCount;
-    const fCount = curMesh.faceCount;
-    const eCount = edges.length;
-    const nextVCount = vCount + fCount + eCount;
-
-    curMorphs = curMorphs.map((m) => {
-      const out = new Float32Array(nextVCount * 3);
-      out.set(m.deltas.subarray(0, vCount * 3), 0);
-
-      for (let f = 0; f < fCount; f++) {
-        const b = f * 4;
-        const v0 = curMesh.heVert[b];
-        const v1 = curMesh.heVert[b + 1];
-        const v2 = curMesh.heVert[b + 2];
-        const v3 = curMesh.heVert[b + 3];
-        const fo = (vCount + f) * 3;
-        for (let k = 0; k < 3; k++) {
-          out[fo + k] =
-            0.25 *
-            (m.deltas[v0 * 3 + k] +
-              m.deltas[v1 * 3 + k] +
-              m.deltas[v2 * 3 + k] +
-              m.deltas[v3 * 3 + k]);
-        }
-      }
-
-      for (let eIdx = 0; eIdx < eCount; eIdx++) {
-        const e = edges[eIdx];
-        const eo = (vCount + fCount + eIdx) * 3;
-        for (let k = 0; k < 3; k++) {
-          out[eo + k] = 0.5 * (m.deltas[e.u * 3 + k] + m.deltas[e.v * 3 + k]);
-        }
-      }
-
-      return { name: m.name, deltas: out };
-    });
-
-    if (l + 1 < level) {
-      curMesh = subdivideQuadMeshOnce(curMesh);
-    }
-  }
-
-  return curMorphs;
+  return subdivideQuadMeshAndMorphs(baseMesh, level, morphs).morphs;
 }
 
 export interface SilhouetteGateReport {

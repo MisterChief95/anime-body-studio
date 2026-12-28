@@ -1,4 +1,4 @@
-import { ZoneId, type QuadMesh, type RenderVertexTable } from '../types.ts';
+import { MaterialSlot, ZoneId, type QuadMesh, type RenderVertexTable } from '../types.ts';
 import { faceOf, nextHe } from './QuadMesh.ts';
 import { HARD_CREASE_THRESHOLD } from './RenderVertexTable.ts';
 
@@ -260,6 +260,12 @@ export function computeRenderGeometryAttributes(
       if (heCrease[h1] > HARD_CREASE_THRESHOLD || heCrease[t] > HARD_CREASE_THRESHOLD) {
         continue;
       }
+      const m1 = mesh.faceMaterial[faceOf(h1)];
+      const m2 = mesh.faceMaterial[faceOf(t)];
+      // Never average outward skin/lip normals with inward mouth cavity or floating eye features
+      if (m1 !== m2 && (m1 === MaterialSlot.MouthInterior || m2 === MaterialSlot.MouthInterior)) {
+        continue;
+      }
       const h2 = nextHe(t);
       const j = localIdx.get(h2);
       if (j !== undefined) {
@@ -343,7 +349,7 @@ export function computeRenderGeometryAttributes(
     }
 
     if (foundFace) {
-      const cx = 0;
+      const cx = 0.5 * (fMinX + fMaxX);
       const cy = 0.5 * (fMinY + fMaxY);
       const radius = Math.max(
         0.04,
@@ -354,11 +360,13 @@ export function computeRenderGeometryAttributes(
 
       for (let rv = 0; rv < rvCount; rv++) {
         const mv = table.renderToMeshVert[rv];
+        const he = table.renderToHe[rv];
         const zone = mesh.vertZone[mv];
+        const mat = mesh.faceMaterial[faceOf(he)];
         const rawBlend =
           mesh.faceNormalBlend[mv] > 0
             ? mesh.faceNormalBlend[mv]
-            : zone === ZoneId.FaceMask
+            : zone === ZoneId.FaceMask && mat === MaterialSlot.Face
               ? 1.0
               : 0;
         const w = Math.min(1, Math.max(0, rawBlend * clampedTransfer));
@@ -426,7 +434,8 @@ export function computeRenderGeometryAttributes(
     const weight = Math.hypot(cx, cy, cz);
     if (weight <= NORMAL_EPS) continue;
 
-    const factor = weight / det;
+    const rawFactor = weight / det;
+    const factor = Math.max(-1e4, Math.min(1e4, rawFactor));
     const tx = (dp1x * dv2 - dp2x * dv1) * factor;
     const ty = (dp1y * dv2 - dp2y * dv1) * factor;
     const tz = (dp1z * dv2 - dp2z * dv1) * factor;

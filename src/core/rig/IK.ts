@@ -209,16 +209,22 @@ export function applyArmTwoBoneIkToPose(
   posedWorld.set(laMat, laIdx * 16);
   posedWorld.set(haMat, haIdx * 16);
 
-  // Propagate to any descendants of Hand
-  for (let j = 0; j < joints.length; j++) {
-    if (joints[j].parentIndex === haIdx) {
-      const local = mat4FromTranslationRotationScale(
-        joints[j].restLocalPos,
-        joints[j].restLocalRot,
-        [1, 1, 1],
-      );
-      const out = mat4Multiply(haMat, local);
-      posedWorld.set(out, j * 16);
+  // Propagate solved Hand transform recursively to ALL descendants (full finger phalanx chains)
+  const queue: number[] = [haIdx];
+  while (queue.length > 0) {
+    const parentIdx = queue.shift()!;
+    const parentMat = posedWorld.subarray(parentIdx * 16, parentIdx * 16 + 16);
+    for (let j = 0; j < joints.length; j++) {
+      if (joints[j].parentIndex === parentIdx) {
+        const local = mat4FromTranslationRotationScale(
+          joints[j].restLocalPos,
+          joints[j].restLocalRot,
+          [1, 1, 1],
+        );
+        const out = mat4Multiply(parentMat, local);
+        posedWorld.set(out, j * 16);
+        queue.push(j);
+      }
     }
   }
 

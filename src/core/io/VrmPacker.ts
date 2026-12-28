@@ -185,25 +185,31 @@ function darkenHexColor(hex: string, factor: number): [number, number, number] {
   ];
 }
 
+interface MaterialSlotStyle {
+  roughnessFactor?: number;
+  disableOutline?: boolean;
+  disableRim?: boolean;
+}
+
 function buildMToonMaterial(
   name: string,
   baseHex: string,
   shadeRgb: [number, number, number],
   palette: MaterialPalette,
   outlineWidthMeters: number,
-  isEye = false,
+  style: MaterialSlotStyle = {},
 ): Record<string, unknown> {
   const baseColorFactor = parseHexToLinearRgba(baseHex);
   const rimLin = parseHexToLinearRgba(palette.rimColor);
   const outlineLin = parseHexToLinearRgba(palette.outlineColor);
-  const rimScale = isEye ? 0.0 : palette.rimIntensity;
+  const rimScale = style.disableRim ? 0.0 : palette.rimIntensity;
 
   return {
     name,
     pbrMetallicRoughness: {
       baseColorFactor,
       metallicFactor: 0.0,
-      roughnessFactor: isEye ? 0.2 : 0.9,
+      roughnessFactor: style.roughnessFactor ?? 0.9,
     },
     extensions: {
       VRMC_materials_mtoon: {
@@ -221,13 +227,86 @@ function buildMToonMaterial(
         ],
         parametricRimFresnelPowerFactor: 4.0,
         parametricRimLiftFactor: 0.0,
-        outlineWidthMode: isEye ? 'none' : 'worldCoordinates',
-        outlineWidthFactor: isEye ? 0.0 : outlineWidthMeters,
+        outlineWidthMode: style.disableOutline ? 'none' : 'worldCoordinates',
+        outlineWidthFactor: style.disableOutline ? 0.0 : outlineWidthMeters,
         outlineColorFactor: [outlineLin[0], outlineLin[1], outlineLin[2]],
         outlineLightingMixFactor: 0.0,
       },
     },
   };
+}
+
+function buildPbrMaterial(name: string, baseHex: string, roughnessFactor = 0.85): Record<string, unknown> {
+  return {
+    name,
+    pbrMetallicRoughness: {
+      baseColorFactor: parseHexToLinearRgba(baseHex),
+      metallicFactor: 0.0,
+      roughnessFactor,
+    },
+  };
+}
+
+export function buildGltfMaterialGroups(
+  indices: Uint32Array | Uint16Array,
+  triangleMaterials: Uint8Array | undefined,
+  palette: MaterialPalette,
+  clothingColors?: { topColor: string; bottomColor: string },
+): { materialDefs: Record<string, unknown>[]; primitiveGroups: GlbPrimitiveGroupInput[] } {
+  const topHex = clothingColors?.topColor ?? '#F2F4F8';
+  const bottomHex = clothingColors?.bottomColor ?? '#2F3B5C';
+  const slotDefs: Array<{ slot: number; name: string; baseHex: string; roughness: number }> = [
+    { slot: MaterialSlot.Face, name: 'AnimeFace', baseHex: palette.skinBase, roughness: 0.85 },
+    { slot: MaterialSlot.Eyes, name: 'AnimeEyes', baseHex: palette.eyeColor, roughness: 0.2 },
+    { slot: MaterialSlot.Body, name: 'AnimeBody', baseHex: palette.skinBase, roughness: 0.85 },
+    { slot: MaterialSlot.Hair, name: 'AnimeHair', baseHex: palette.hairColor, roughness: 0.75 },
+    { slot: MaterialSlot.Clothing, name: 'AnimeClothing', baseHex: topHex, roughness: 0.9 },
+    { slot: MaterialSlot.ClothingSecondary, name: 'AnimeClothingBottom', baseHex: bottomHex, roughness: 0.9 },
+    { slot: MaterialSlot.EyeSclera, name: 'AnimeEyeSclera', baseHex: '#F7F8FC', roughness: 0.25 },
+    { slot: MaterialSlot.EyeHighlight, name: 'AnimeEyeHighlight', baseHex: '#FFFFFF', roughness: 0.1 },
+    { slot: MaterialSlot.Lash, name: 'AnimeLash', baseHex: palette.outlineColor, roughness: 0.9 },
+    { slot: MaterialSlot.Brow, name: 'AnimeBrow', baseHex: palette.browColor, roughness: 0.9 },
+    { slot: MaterialSlot.Lip, name: 'AnimeLip', baseHex: palette.lipColor, roughness: 0.65 },
+    { slot: MaterialSlot.MouthInterior, name: 'AnimeMouthInterior', baseHex: '#5A2835', roughness: 0.9 },
+  ];
+
+  const triCount = Math.floor(indices.length / 3);
+  if (!triangleMaterials || triangleMaterials.length !== triCount) {
+    return {
+      materialDefs: [buildPbrMaterial('AnimeSkin', palette.skinBase, 0.85)],
+      primitiveGroups: [{ materialIndex: 0, indices }],
+    };
+  }
+
+  const buckets = new Map<number, number[]>();
+  for (let t = 0; t < triCount; t++) {
+    const slot = triangleMaterials[t];
+    let list = buckets.get(slot);
+    if (!list) {
+      list = [];
+      buckets.set(slot, list);
+    }
+    const base = t * 3;
+    list.push(indices[base], indices[base + 1], indices[base + 2]);
+  }
+
+  const materialDefs: Record<string, unknown>[] = [];
+  const primitiveGroups: GlbPrimitiveGroupInput[] = [];
+  for (const def of slotDefs) {
+    const list = buckets.get(def.slot);
+    if (!list || list.length === 0) continue;
+    const matIdx = materialDefs.length;
+    materialDefs.push(buildPbrMaterial(def.name, def.baseHex, def.roughness));
+    primitiveGroups.push({ materialIndex: matIdx, indices: new Uint32Array(list) });
+  }
+
+  if (primitiveGroups.length === 0) {
+    return {
+      materialDefs: [buildPbrMaterial('AnimeSkin', palette.skinBase, 0.85)],
+      primitiveGroups: [{ materialIndex: 0, indices }],
+    };
+  }
+  return { materialDefs, primitiveGroups };
 }
 
 function buildMaterialGroups(
@@ -240,20 +319,26 @@ function buildMaterialGroups(
   const skinShade = parseHexToLinearRgba(palette.skinShadow).slice(0, 3) as [number, number, number];
   const topHex = clothingColors?.topColor ?? '#F2F4F8';
   const bottomHex = clothingColors?.bottomColor ?? '#2F3B5C';
-  const slotDefs: Array<{ slot: number; name: string; baseHex: string; shade: [number, number, number]; isEye?: boolean }> = [
+  const slotDefs: Array<{ slot: number; name: string; baseHex: string; shade: [number, number, number]; style?: MaterialSlotStyle }> = [
     { slot: MaterialSlot.Face, name: 'AnimeFace', baseHex: palette.skinBase, shade: skinShade },
-    { slot: MaterialSlot.Eyes, name: 'AnimeEyes', baseHex: palette.eyeColor, shade: darkenHexColor(palette.eyeColor, 0.72), isEye: true },
+    { slot: MaterialSlot.Eyes, name: 'AnimeEyes', baseHex: palette.eyeColor, shade: darkenHexColor(palette.eyeColor, 0.72), style: { roughnessFactor: 0.2, disableOutline: true, disableRim: true } },
     { slot: MaterialSlot.Body, name: 'AnimeBody', baseHex: palette.skinBase, shade: skinShade },
     { slot: MaterialSlot.Hair, name: 'AnimeHair', baseHex: palette.hairColor, shade: darkenHexColor(palette.hairColor, 0.7) },
     { slot: MaterialSlot.Clothing, name: 'AnimeClothing', baseHex: topHex, shade: darkenHexColor(topHex, 0.78) },
     { slot: MaterialSlot.ClothingSecondary, name: 'AnimeClothingBottom', baseHex: bottomHex, shade: darkenHexColor(bottomHex, 0.75) },
+    { slot: MaterialSlot.EyeSclera, name: 'AnimeEyeSclera', baseHex: '#F7F8FC', shade: darkenHexColor('#F7F8FC', 0.85), style: { roughnessFactor: 0.3, disableOutline: true, disableRim: true } },
+    { slot: MaterialSlot.EyeHighlight, name: 'AnimeEyeHighlight', baseHex: '#FFFFFF', shade: [1, 1, 1], style: { roughnessFactor: 0.1, disableOutline: true, disableRim: true } },
+    { slot: MaterialSlot.Lash, name: 'AnimeLash', baseHex: palette.outlineColor, shade: darkenHexColor(palette.outlineColor, 0.7), style: { roughnessFactor: 0.9, disableOutline: true, disableRim: true } },
+    { slot: MaterialSlot.Brow, name: 'AnimeBrow', baseHex: palette.browColor, shade: darkenHexColor(palette.browColor, 0.75), style: { roughnessFactor: 0.9, disableOutline: true, disableRim: true } },
+    { slot: MaterialSlot.Lip, name: 'AnimeLip', baseHex: palette.lipColor, shade: darkenHexColor(palette.lipColor, 0.78), style: { roughnessFactor: 0.65, disableOutline: false, disableRim: false } },
+    { slot: MaterialSlot.MouthInterior, name: 'AnimeMouthInterior', baseHex: '#5A2835', shade: darkenHexColor('#5A2835', 0.55), style: { roughnessFactor: 0.9, disableOutline: true, disableRim: true } },
   ];
 
   const triCount = Math.floor(indices.length / 3);
   if (!triangleMaterials || triangleMaterials.length !== triCount) {
     return {
       materialDefs: [
-        buildMToonMaterial('AnimeBody', palette.skinBase, skinShade, palette, outlineWidthMeters, false),
+        buildMToonMaterial('AnimeBody', palette.skinBase, skinShade, palette, outlineWidthMeters),
       ],
       primitiveGroups: [{ materialIndex: 0, indices }],
     };
@@ -279,7 +364,7 @@ function buildMaterialGroups(
     if (!list || list.length === 0) continue;
     const matIdx = materialDefs.length;
     materialDefs.push(
-      buildMToonMaterial(def.name, def.baseHex, def.shade, palette, outlineWidthMeters, def.isEye ?? false),
+      buildMToonMaterial(def.name, def.baseHex, def.shade, palette, outlineWidthMeters, def.style),
     );
     primitiveGroups.push({
       materialIndex: matIdx,
@@ -290,7 +375,7 @@ function buildMaterialGroups(
   if (primitiveGroups.length === 0) {
     return {
       materialDefs: [
-        buildMToonMaterial('AnimeBody', palette.skinBase, skinShade, palette, outlineWidthMeters, false),
+        buildMToonMaterial('AnimeBody', palette.skinBase, skinShade, palette, outlineWidthMeters),
       ],
       primitiveGroups: [{ materialIndex: 0, indices }],
     };

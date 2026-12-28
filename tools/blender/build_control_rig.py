@@ -115,6 +115,11 @@ def build_control_rig_plan(meta: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _gltf_to_blender_vec3(v: List[float]) -> List[float]:
+    """Converts glTF Y-up (+Z forward) [x, y, z] to Blender Z-up (-Y forward) [x, -z, y]."""
+    return [float(v[0]), -float(v[2]), float(v[1])]
+
+
 def build_control_rig_in_blender(armature_obj: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
     """Applies the control rig plan inside Blender (`bpy`)."""
     import bpy  # type: ignore
@@ -136,67 +141,70 @@ def build_control_rig_in_blender(armature_obj: Any, meta: Dict[str, Any]) -> Dic
             eb.parent = edit_bones[parent_name]
         return eb
 
-    # Master root & eye aim controls
-    ensure_bone("CTRL_Root", [0.0, 0.0, 0.0], [0.0, 0.2, 0.0], None)
-    ensure_bone("CTRL_EyeAim", [0.0, 1.65, 0.6], [0.0, 1.65, 0.72], "CTRL_Root")
-    ensure_bone("CTRL_EyeAim_L", [0.04, 1.65, 0.6], [0.04, 1.65, 0.68], "CTRL_EyeAim")
-    ensure_bone("CTRL_EyeAim_R", [-0.04, 1.65, 0.6], [-0.04, 1.65, 0.68], "CTRL_EyeAim")
+    # Master root & eye aim controls (converted from glTF Y-up to Blender Z-up)
+    ensure_bone("CTRL_Root", [0.0, 0.0, 0.0], [0.0, 0.0, 0.2], None)
+    eye_aim_pos = _gltf_to_blender_vec3([0.0, 1.56, 0.6])
+    eye_aim_l = _gltf_to_blender_vec3([0.035, 1.56, 0.6])
+    eye_aim_r = _gltf_to_blender_vec3([-0.035, 1.56, 0.6])
+    ensure_bone("CTRL_EyeAim", eye_aim_pos, [eye_aim_pos[0], eye_aim_pos[1] - 0.12, eye_aim_pos[2]], "CTRL_Root")
+    ensure_bone("CTRL_EyeAim_L", eye_aim_l, [eye_aim_l[0], eye_aim_l[1] - 0.08, eye_aim_l[2]], "CTRL_EyeAim")
+    ensure_bone("CTRL_EyeAim_R", eye_aim_r, [eye_aim_r[0], eye_aim_r[1] - 0.08, eye_aim_r[2]], "CTRL_EyeAim")
 
     # IK targets & poles
     for chain in plan["ikChains"]:
         end_name = chain["deformBones"][-1]
         if end_name in edit_bones:
             end_head = list(edit_bones[end_name].head)
-            ensure_bone(chain["targetBone"], end_head, [end_head[0], end_head[1] + 0.08, end_head[2]], "CTRL_Root")
-        pp = chain["polePosition"]
-        ensure_bone(chain["poleBone"], pp, [pp[0], pp[1] + 0.06, pp[2]], "CTRL_Root")
+            ensure_bone(chain["targetBone"], end_head, [end_head[0], end_head[1], end_head[2] + 0.08], "CTRL_Root")
+        pp = _gltf_to_blender_vec3(chain["polePosition"])
+        ensure_bone(chain["poleBone"], pp, [pp[0], pp[1], pp[2] + 0.06], "CTRL_Root")
 
     # Foot roll helper pivots
     for fr in plan["footRolls"]:
-        hp = fr["heelPosition"]
-        tp = fr["toePosition"]
-        ensure_bone(fr["controlBone"], [hp[0], 0.05, hp[2] - 0.05], [hp[0], 0.12, hp[2] - 0.05], "CTRL_Root")
-        ensure_bone(fr["heelPivotBone"], hp, [hp[0], hp[1] + 0.04, hp[2]], fr["controlBone"])
-        ensure_bone(fr["toePivotBone"], tp, [tp[0], tp[1] + 0.04, tp[2]], fr["heelPivotBone"])
+        hp = _gltf_to_blender_vec3(fr["heelPosition"])
+        tp = _gltf_to_blender_vec3(fr["toePosition"])
+        ensure_bone(fr["controlBone"], [hp[0], hp[1] + 0.05, 0.05], [hp[0], hp[1] + 0.05, 0.12], "CTRL_Root")
+        ensure_bone(fr["heelPivotBone"], hp, [hp[0], hp[1], hp[2] + 0.04], fr["controlBone"])
+        ensure_bone(fr["toePivotBone"], tp, [tp[0], tp[1], tp[2] + 0.04], fr["heelPivotBone"])
 
     bpy.ops.object.mode_set(mode="POSE")
     pose_bones = armature_obj.pose.bones
 
-    # Attach IK constraints
+    # Attach 2-bone IK constraints on the lower limb (not Hand/Shoulder)
     for chain in plan["ikChains"]:
-        end_name = chain["deformBones"][-1]
-        if end_name in pose_bones and chain["targetBone"] in pose_bones:
-            con = pose_bones[end_name].constraints.new(type="IK")
+        lower_bone = chain["deformBones"][-2] if len(chain["deformBones"]) >= 3 else chain["deformBones"][-1]
+        if lower_bone in pose_bones and chain["targetBone"] in pose_bones:
+            con = pose_bones[lower_bone].constraints.new(type="IK")
             con.name = f"IK_{chain['id']}"
             con.target = armature_obj
             con.subtarget = chain["targetBone"]
-            con.chain_count = chain["chainCount"]
+            con.chain_count = 2
             if chain["poleBone"] in pose_bones:
                 con.pole_target = armature_obj
                 con.pole_subtarget = chain["poleBone"]
 
-    # Attach twist roll drivers
+    # Attach twist roll drivers along Blender bone Y axis
     for td in plan["twistDrivers"]:
         if td["targetBone"] in pose_bones and td["sourceBone"] in pose_bones:
             con = pose_bones[td["targetBone"]].constraints.new(type="COPY_ROTATION")
             con.name = f"Twist_{td['targetBone']}"
             con.target = armature_obj
             con.subtarget = td["sourceBone"]
-            con.use_x = td["axis"] == "X"
-            con.use_y = td["axis"] == "Y"
-            con.use_z = td["axis"] == "Z"
+            con.use_x = False
+            con.use_y = True
+            con.use_z = False
             con.target_space = "LOCAL"
             con.owner_space = "LOCAL"
             con.influence = td["influence"]
 
-    # Attach eye aim constraints if Eye_L/Eye_R exist
+    # Attach eye aim constraints using Blender bone +Y track axis
     for eye_name, target_name in [("Eye_L", "CTRL_EyeAim_L"), ("Eye_R", "CTRL_EyeAim_R")]:
         if eye_name in pose_bones and target_name in pose_bones:
             con = pose_bones[eye_name].constraints.new(type="DAMPED_TRACK")
             con.name = f"Aim_{eye_name}"
             con.target = armature_obj
             con.subtarget = target_name
-            con.track_axis = "TRACK_Z"
+            con.track_axis = "TRACK_Y"
 
     # Expose expression custom properties on CTRL_Root
     if "CTRL_Root" in pose_bones:

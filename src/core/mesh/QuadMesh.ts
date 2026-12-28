@@ -173,31 +173,68 @@ export function buildQuadMesh(input: BuildQuadMeshInput): QuadMesh {
     }
   }
 
-  // Find mutual closest X-mirrored partner for off-centerline vertices
+  // Find mutual closest X-mirrored partner for off-centerline vertices via deterministic O(N) spatial hash
   const bestPartner = new Int32Array(vertCount).fill(-1);
+  const cellSize = Math.max(symEps, 1e-4);
+  const invCellSize = 1 / cellSize;
+  const GRID_BIAS = 1048576n; // supports coords in ~[-104m, +104m] at 1e-4m cellSize
+  const GRID_SHIFT = 21n;
+  const cellKey = (cx: number, cy: number, cz: number): bigint =>
+    ((BigInt(cx) + GRID_BIAS) << (GRID_SHIFT * 2n)) |
+    ((BigInt(cy) + GRID_BIAS) << GRID_SHIFT) |
+    (BigInt(cz) + GRID_BIAS);
+
+  const grid = new Map<bigint, number[]>();
+  for (let i = 0; i < nonCenter.length; i++) {
+    const u = nonCenter[i];
+    const key = cellKey(
+      Math.floor(pos[u * 3] * invCellSize),
+      Math.floor(pos[u * 3 + 1] * invCellSize),
+      Math.floor(pos[u * 3 + 2] * invCellSize),
+    );
+    let bucket = grid.get(key);
+    if (!bucket) {
+      bucket = [];
+      grid.set(key, bucket);
+    }
+    bucket.push(u);
+  }
+
   for (let i = 0; i < nonCenter.length; i++) {
     const v = nonCenter[i];
     const vx = pos[v * 3];
     const vy = pos[v * 3 + 1];
     const vz = pos[v * 3 + 2];
 
+    const tx = Math.floor(-vx * invCellSize);
+    const ty = Math.floor(vy * invCellSize);
+    const tz = Math.floor(vz * invCellSize);
+
     let bestU = -1;
     let bestDistSq = symEpsSq * 3 + 1;
 
-    for (let j = 0; j < nonCenter.length; j++) {
-      if (i === j) continue;
-      const u = nonCenter[j];
-      const dx = pos[u * 3] + vx;
-      if (Math.abs(dx) >= symEps) continue;
-      const dy = pos[u * 3 + 1] - vy;
-      if (Math.abs(dy) >= symEps) continue;
-      const dz = pos[u * 3 + 2] - vz;
-      if (Math.abs(dz) >= symEps) continue;
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          const bucket = grid.get(cellKey(tx + ox, ty + oy, tz + oz));
+          if (!bucket) continue;
+          for (let b = 0; b < bucket.length; b++) {
+            const u = bucket[b];
+            if (u === v) continue;
+            const dx = pos[u * 3] + vx;
+            if (Math.abs(dx) >= symEps) continue;
+            const dy = pos[u * 3 + 1] - vy;
+            if (Math.abs(dy) >= symEps) continue;
+            const dz = pos[u * 3 + 2] - vz;
+            if (Math.abs(dz) >= symEps) continue;
 
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < bestDistSq) {
-        bestDistSq = d2;
-        bestU = u;
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestDistSq || (d2 === bestDistSq && u < bestU)) {
+              bestDistSq = d2;
+              bestU = u;
+            }
+          }
+        }
       }
     }
 

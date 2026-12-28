@@ -301,7 +301,9 @@ def _extract_joints(armature_obj: Optional[Any], mathutils_mod: Any) -> Tuple[Li
         if "aToTRot" in b:
             raw_rot = b["aToTRot"]
             if len(raw_rot) == 4:
-                entry["aToTRot"] = [_norm_f32(raw_rot[0]), _norm_f32(raw_rot[1]), _norm_f32(raw_rot[2]), _norm_f32(raw_rot[3])]
+                # Expect Blender quaternion [w, x, y, z] -> basis-convert Z-up to glTF Y-up [x, z, -y, w]
+                bw, bx, by, bz = (float(raw_rot[0]), float(raw_rot[1]), float(raw_rot[2]), float(raw_rot[3]))
+                entry["aToTRot"] = [_norm_f32(bx), _norm_f32(bz), _norm_f32(-by), _norm_f32(bw)]
         joints.append(entry)
 
     return joints, name_to_idx
@@ -323,7 +325,6 @@ def export_active_mesh(
         raise RuntimeError("Active object must be a MESH object.")
 
     mesh = obj.data
-    mesh.calc_loop_triangles()
 
     # Validate strictly all-quad topology
     for poly in mesh.polygons:
@@ -409,7 +410,7 @@ def export_active_mesh(
         fm = (
             int(face_mat_attr.data[f_idx].value)
             if (face_mat_attr and face_mat_attr.domain == "FACE")
-            else int(poly.material_index)
+            else (int(poly.material_index) if len(mesh.materials) > 0 else 2)  # default Body (2), not Face (0)
         )
         face_zone.append(fz)
         face_material.append(fm)

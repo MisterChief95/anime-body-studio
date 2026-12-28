@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -10,7 +11,7 @@ import {
   packArchetype,
   unpackArchetype,
 } from '../src/core/archetypes/ArchetypeFormat.ts';
-import { buildPlaceholderArchetype } from '../src/core/archetypes/PlaceholderBuilder.ts';
+import { buildPlaceholderArchetype, loadTestArchetypeFixture } from './fixtures/TestArchetypeBuilder.ts';
 import { VertFlag, ZoneId, type ArchetypeManifest } from '../src/core/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -21,11 +22,7 @@ const nextHe = (he: number): number => (he & ~3) | ((he + 1) & 3);
 const prevHe = (he: number): number => (he & ~3) | ((he + 3) & 3);
 
 function loadCheckedInPlaceholder(): { manifest: ArchetypeManifest; binary: ArrayBuffer } {
-  const dir = resolve(repoRoot, 'assets', 'archetypes', 'placeholder_v1', '1.0.0');
-  const manifest = JSON.parse(readFileSync(resolve(dir, 'archetype.arch.json'), 'utf8')) as ArchetypeManifest;
-  const buf = readFileSync(resolve(dir, 'archetype.arch.bin'));
-  const binary = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-  return { manifest, binary };
+  return loadTestArchetypeFixture();
 }
 
 test('packArchetype -> unpackArchetype lossless round-trip and 4-byte alignment', () => {
@@ -386,8 +383,11 @@ test('placeholder_v1 skeleton, skinning weights, UV seams, tags, and morphs', ()
 
 test('tools/blender/export_archetype.py produces identical hashes and binary bytes as ArchetypeFormat.ts', () => {
   const { manifest, binary } = loadCheckedInPlaceholder();
-  const jsonPath = resolve(repoRoot, 'assets', 'archetypes', 'placeholder_v1', '1.0.0', 'archetype.arch.json');
-  const binPath = resolve(repoRoot, 'assets', 'archetypes', 'placeholder_v1', '1.0.0', 'archetype.arch.bin');
+  const tmpDir = mkdtempSync(join(tmpdir(), 'abs-arch-parity-'));
+  const jsonPath = join(tmpDir, 'archetype.arch.json');
+  const binPath = join(tmpDir, 'archetype.arch.bin');
+  writeFileSync(jsonPath, JSON.stringify(manifest), 'utf8');
+  writeFileSync(binPath, new Uint8Array(binary));
   const exporterDir = resolve(repoRoot, 'tools', 'blender');
 
   const pyScript = `
@@ -448,19 +448,23 @@ assert py_bin == b
 print('PYTHON_PARITY_OK')
 `;
 
-  let stdout = '';
-  let lastErr: unknown;
-  for (const pyBin of ['python', 'python3']) {
-    try {
-      stdout = execFileSync(pyBin, ['-c', pyScript], { encoding: 'utf8' });
-      lastErr = undefined;
-      break;
-    } catch (err) {
-      lastErr = err;
+  try {
+    let stdout = '';
+    let lastErr: unknown;
+    for (const pyBin of ['python', 'python3']) {
+      try {
+        stdout = execFileSync(pyBin, ['-c', pyScript], { encoding: 'utf8' });
+        lastErr = undefined;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
     }
+    if (lastErr !== undefined) throw lastErr;
+    assert.equal(stdout.trim(), 'PYTHON_PARITY_OK');
+    assert.equal(manifest.topologyHash.length, 16);
+    assert.ok(binary.byteLength > 0);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
   }
-  if (lastErr !== undefined) throw lastErr;
-  assert.equal(stdout.trim(), 'PYTHON_PARITY_OK');
-  assert.equal(manifest.topologyHash.length, 16);
-  assert.ok(binary.byteLength > 0);
 });

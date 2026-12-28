@@ -633,9 +633,11 @@ export function buildGlbDocument(input: GlbExportInput): BuiltGlbDocument {
   } else {
     // Opt-in 'color0' preset: decode oct normal to tangent-space XYZ mapped [0,1] + width in alpha.
     const color0 = new Float32Array(renderVertCount * 4);
+    const flipV = input.exportSettings.flipOutlineV;
     for (let i = 0; i < renderVertCount; i++) {
       const octX = clamp01(input.outlineOct[i * 2]);
-      const octY = clamp01(input.outlineOct[i * 2 + 1]);
+      const rawOctY = clamp01(input.outlineOct[i * 2 + 1]);
+      const octY = flipV ? 1 - rawOctY : rawOctY;
       const [nx, ny, nz] = decodeOctNormal(octX, octY);
       const width = clamp01(input.outlineParams[i * 2]);
       color0[i * 4] = clamp01(nx * 0.5 + 0.5);
