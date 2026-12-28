@@ -198,6 +198,72 @@ def evaluate(co, weights, groups):
     return out
 
 
+# Silhouette corrections, read from the sheet's mask. (pixel y, half width px)
+HIP_WIDTH = [(285, 41.5), (298, 40), (310, 42), (322, 47.5), (335, 53), (348, 57.5),
+             (362, 61), (375, 64.5), (385, 66.5), (395, 67), (410, 66.5), (430, 64.5)]
+# Jaw and cheek taper: (height z, width factor). Smooth on purpose, so no ledges form.
+JAW = ([1.335, 1.355, 1.385, 1.420, 1.460, 1.505], [1.0, 0.94, 0.89, 0.91, 0.96, 1.0])
+
+
+def ramp(a, b, v):
+    t = np.clip((v - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def band_values(pts, z, axis):
+    for grow in (1, 2, 4):
+        sel = pts[np.abs(pts[:, 2] - z) < 0.01 * grow]
+        if len(sel) >= 6:
+            break
+    return sel[:, axis]
+
+
+def width_ratio(co, select, rows, z):
+    """Reference / model half width at each height, linearly interpolated over `z`."""
+    pts = np.abs(co[select])
+    zs = np.array([rz(py) for py, _ in rows])
+    ratio = np.array([half / PPM / band_values(pts, zr, 0).max() for zr, (_, half) in zip(zs, rows)])
+    order = np.argsort(zs)
+    return np.interp(z, zs[order], ratio[order])
+
+
+def snap_hips(co, limbs):
+    """Widen or narrow the outer side of the hips; the inner thighs stay put."""
+    x, z = np.abs(co[:, 0]), co[:, 2]
+    k = width_ratio(co, limbs < 0.5, HIP_WIDTH, z)
+    window = ramp(0.66, 0.74, z) * (1 - ramp(0.98, 1.08, z)) * (1 - limbs)
+    half = np.interp(z, *zip(*sorted((rz(py), w / PPM) for py, w in HIP_WIDTH)))
+    outer = ramp(0.25, 0.9, x / half)
+    co[:, 0] *= 1 + (k - 1) * window * outer
+
+
+def taper_jaw(co, head_weight):
+    co[:, 0] *= 1 + (np.interp(co[:, 2], *JAW) - 1) * head_weight
+
+
+def rebuild_neck(source, fitted, edges, degree, rounds=400):
+    """Re-solve the neck's displacement from the fitted head and torso around it."""
+    x, y, z = np.abs(source[:, 0]), source[:, 1], source[:, 2]
+    free = (z > 1.255) & (z < 1.355) & (x < 0.075) & ~((y < -0.08) & (z > 1.31))
+    disp = fitted - source
+    for _ in range(rounds):
+        disp[free] = smooth(disp, edges, degree, 1, 1.0)[free]
+    out = source + disp
+    # The sheet's nape sits a little further back than the blend gives.
+    back = ramp(-0.01, 0.04, y) * (1 - ramp(0.05, 0.08, x))
+    out[:, 1] += 0.015 * ramp(1.22, 1.29, out[:, 2]) * (1 - ramp(1.355, 1.41, out[:, 2])) * back
+    return out
+
+
+def relax(co, edges, degree, mask, rounds):
+    """Taubin smoothing (no shrinkage) limited to `mask`."""
+    for _ in range(rounds):
+        for amount in (0.5, -0.53):
+            avg = smooth(co, edges, degree, 1, 1.0)
+            co = co + (avg - co) * (amount * mask)[:, None]
+    return co
+
+
 def make(name, source, coords):
     old = bpy.data.objects.get(name)
     if old:
@@ -271,8 +337,17 @@ def main():
     # Smooth the displacement, not the positions, so surface detail survives the seams.
     disp = smooth(fitted - co, edges, degree, 6)
     result = co + disp
-    result[np.abs(co[:, 0]) < 1e-5, 0] = 0.0
     result[:, 2] -= result[:, 2].min()
+
+    limbs = weights[:, ARM_P] + weights[:, HAND_P]
+    result = rebuild_neck(co, result, edges, degree)
+    taper_jaw(result, weights[:, HEAD_P])
+    for _ in range(2):
+        snap_hips(result, limbs)
+    x, z = np.abs(result[:, 0]), result[:, 2]
+    hips = ramp(0.72, 0.78, z) * (1 - ramp(0.98, 1.05, z)) * ramp(0.06, 0.11, x) * (1 - limbs)
+    result = relax(result, edges, degree, hips, 30)
+    result[np.abs(co[:, 0]) < 1e-5, 0] = 0.0
     make("ABS_Body", body, result)
 
     for eye_name, short in zip(EYES, ("ABS_Eye.L", "ABS_Eye.R")):
