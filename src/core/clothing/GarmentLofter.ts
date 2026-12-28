@@ -1,3 +1,4 @@
+import { findJointByPriority } from '../rig/JointLookup.ts';
 import {
   ZoneId,
   type JointDef,
@@ -38,7 +39,7 @@ export function buildLoftedSkirt(
   spec: SkirtLoftSpec,
   flipOutlineV: boolean,
 ): GarmentMeshPart {
-  const hipsIdx = findJointIdx(joints, /^(hips|pelvis|root)$/i, 0);
+  const hipsIdx = Math.max(0, findJointByPriority(joints, /^(hips|pelvis)$/i, /^root$/i));
   const legLIdx = findJointIdx(joints, /^upper_?leg_?l|^thigh_?l/i, hipsIdx);
   const legRIdx = findJointIdx(joints, /^upper_?leg_?r|^thigh_?r/i, hipsIdx);
 

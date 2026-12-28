@@ -121,7 +121,8 @@ function getRoleScales(
 
   switch (role) {
     case BoneRole.Hips:
-      return { offsetScale: [1, 1, 1], vertScale: [p.hipWidth, p.height, 1] };
+      // The offset only applies when the hips hang off a ground-level Root joint.
+      return { offsetScale: [1, p.height, 1], vertScale: [p.hipWidth, p.height, 1] };
     case BoneRole.Spine:
       return { offsetScale: [1, p.height, 1], vertScale: [spineWidth, p.height, 1] };
     case BoneRole.Chest:
