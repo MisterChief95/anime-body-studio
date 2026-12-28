@@ -19,7 +19,8 @@ export interface MeshStats {
  * and returns the superseded previous snapshot's buffers for zero-copy worker recycling.
  */
 export class MeshBridge {
-  readonly geometry: BufferGeometry;
+  /** Replaced (not mutated) on topology rebuild; meshes must re-read it after applySnapshot. */
+  geometry: BufferGeometry;
 
   private topologyRevision = -1;
   private vertCount = -1;
@@ -84,6 +85,10 @@ export class MeshBridge {
       this.matSlotAttr = new BufferAttribute(matSlots, 1);
       this.indexAttr = new BufferAttribute(snapshot.indices, 1);
 
+      // Three's renderer caches attributes per (object, geometry.id), so swapping
+      // attributes on an existing geometry keeps drawing the old topology.
+      this.geometry.dispose();
+      this.geometry = new BufferGeometry();
       this.geometry.setAttribute('position', this.posAttr);
       this.geometry.setAttribute('normal', this.normAttr);
       this.geometry.setAttribute('tangent', this.tanAttr);

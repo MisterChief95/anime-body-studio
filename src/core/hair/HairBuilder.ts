@@ -429,7 +429,7 @@ function sweepStrand(
     const r1 = rings[s + 1];
     for (let k = 0; k < pCount; k++) {
       const kn = (k + 1) % pCount;
-      acc.addQuad(r0[k], r0[kn], r1[kn], r1[k]);
+      acc.addQuad(r0[k], r1[k], r1[kn], r0[kn]);
     }
   }
 
@@ -452,8 +452,8 @@ function sweepStrand(
         }
       }
     };
-    capLoop(rings[0], true);
-    capLoop(rings[rings.length - 1], false);
+    capLoop(rings[0], false);
+    capLoop(rings[rings.length - 1], true);
   } else if (tipMode === 'pointed' && rings.length > 0) {
     const tipFrame = frames[frames.length - 1];
     const belowNeck = Math.max(0, Math.min(1, (neckY - tipFrame.pos[1]) / (bounds.height * 1.2)));
@@ -471,7 +471,7 @@ function sweepStrand(
     const lastRing = rings[rings.length - 1];
     for (let k = 0; k < pCount; k++) {
       const kn = (k + 1) % pCount;
-      acc.addTri(lastRing[k], lastRing[kn], tipVert);
+      acc.addTri(lastRing[kn], lastRing[k], tipVert);
     }
   }
 }
