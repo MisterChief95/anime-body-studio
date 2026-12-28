@@ -1,0 +1,312 @@
+/**
+ * Shared data-oriented contracts for src/core/, src/renderer/, and src/ui/.
+ * Zero external dependencies — maps ~1:1 to Rust/C++/C# structs & flat buffers.
+ */
+
+export const ZoneId = {
+  Body: 0,
+  FaceMask: 1,
+  Eyes: 2,
+  Neck: 3,
+  Head: 4,
+  Torso: 5,
+  BustL: 6,
+  BustR: 7,
+  ShoulderL: 8,
+  ShoulderR: 9,
+  UpperArmL: 10,
+  UpperArmR: 11,
+  ElbowL: 12,
+  ElbowR: 13,
+  ForearmL: 14,
+  ForearmR: 15,
+  WristL: 16,
+  WristR: 17,
+  HandL: 18,
+  HandR: 19,
+  Pelvis: 20,
+  UpperLegL: 21,
+  UpperLegR: 22,
+  KneeL: 23,
+  KneeR: 24,
+  LowerLegL: 25,
+  LowerLegR: 26,
+  AnkleL: 27,
+  AnkleR: 28,
+  FootL: 29,
+  FootR: 30,
+} as const;
+export type ZoneId = (typeof ZoneId)[keyof typeof ZoneId];
+
+export const MaterialSlot = {
+  Face: 0,
+  Eyes: 1,
+  Body: 2,
+  Hair: 3,
+  Clothing: 4,
+} as const;
+export type MaterialSlot = (typeof MaterialSlot)[keyof typeof MaterialSlot];
+
+export const VertFlag = {
+  None: 0,
+  Centerline: 1 << 0,
+  Boundary: 1 << 1,
+  FaceLocked: 1 << 2,
+  JointCluster: 1 << 3,
+} as const;
+export type VertFlag = number;
+
+export const HeFlag = {
+  None: 0,
+  UvSeam: 1 << 0,
+  UnderbustCrease: 1 << 1,
+  JointCrease: 1 << 2,
+} as const;
+export type HeFlag = number;
+
+export type BindPose = 'a_pose' | 't_pose';
+export type OutlinePackingMode = 'texcoord' | 'color0';
+export type SkinningMode = 'lbs' | 'dqs';
+
+export type Vec3Tuple = [number, number, number];
+export type QuatTuple = [number, number, number, number];
+
+export interface JointDef {
+  name: string;
+  parentIndex: number; // -1 for root
+  /** Local translation relative to parent in meters (right-handed Y-up, +Z forward) */
+  restLocalPos: Vec3Tuple;
+  /** Local unit quaternion [x, y, z, w] */
+  restLocalRot: QuatTuple;
+  /** World rest position in bind pose (derived or authored) */
+  restWorldPos: Vec3Tuple;
+  /** Column-major 4x4 inverse bind matrix (strictly unit scale) */
+  inverseBindMatrix: number[];
+  /** Optional local delta rotation [x, y, z, w] to bake A-pose -> T-pose */
+  aToTRot?: QuatTuple;
+}
+
+export interface MorphTargetDef {
+  name: string;
+  /** Per-mesh-vertex position deltas (length = vertCount * 3) */
+  deltas: Float32Array;
+}
+
+/**
+ * Implicit-slot arena all-quad half-edge mesh.
+ * Half-edges of quad f occupy contiguous indices [4*f, 4*f + 3].
+ */
+export interface QuadMesh {
+  vertCount: number;
+  faceCount: number;
+
+  // Per-vertex arrays
+  pos: Float32Array;            // vertCount * 3
+  normal: Float32Array;         // vertCount * 3
+  vertHe: Int32Array;           // vertCount (one outgoing half-edge per vertex; -1 if isolated)
+
+  // Canonical provenance on the immutable Base Quad Cage
+  baseFaceId: Uint32Array;      // vertCount (lowest incident base quad)
+  baseU: Float32Array;          // vertCount
+  baseV: Float32Array;          // vertCount
+
+  // Skinning (4 influences per vertex, normalized)
+  boneIndices: Uint16Array;     // vertCount * 4
+  boneWeights: Float32Array;    // vertCount * 4
+
+  // Unambiguous symmetry & zone metadata
+  // mirrorVert[v] === v  -> strictly CENTERLINE (x = 0)
+  // mirrorVert[v] === -1 -> strictly UNMATCHED / ASYMMETRIC
+  // mirrorVert[v] >= 0   -> exact X-mirrored partner index
+  mirrorVert: Int32Array;       // vertCount
+  vertZone: Uint8Array;         // vertCount
+  vertFlags: Uint8Array;        // vertCount
+  outlineWidth: Float32Array;   // vertCount [0..1]
+  faceNormalBlend: Float32Array; // vertCount [0..1]
+
+  // Per-half-edge arrays (length = faceCount * 4, or * 8 for heUv)
+  heVert: Uint32Array;          // faceCount * 4 (origin vertex)
+  heTwin: Int32Array;           // faceCount * 4 (-1 on boundary)
+  heUv: Float32Array;           // faceCount * 4 * 2 (seam-safe corner UVs)
+  heCrease: Float32Array;       // faceCount * 4 [0..1]
+  heFlags: Uint8Array;          // faceCount * 4
+
+  // Per-face arrays (length = faceCount)
+  faceZone: Uint8Array;         // faceCount
+  faceMaterial: Uint8Array;     // faceCount
+  faceParentBase: Uint32Array;  // faceCount
+
+  // Immutable base-cage half-edge symmetry map (length = baseFaceCount * 4)
+  // Must satisfy winding-reversal invariant:
+  //   heVert[mirrorBaseHe[h]] === mirrorVert[heVert[nextHe(h)]]
+  mirrorBaseHe: Int32Array;
+}
+
+/**
+ * Shared vertex-splitting table mapping corner-indexed QuadMesh data
+ * to flat GPU / glTF / VRM vertex streams.
+ */
+export interface RenderVertexTable {
+  renderVertCount: number;
+  /** renderVert -> QuadMesh vertex index */
+  renderToMeshVert: Uint32Array;
+  /** renderVert -> representative half-edge (for corner UV lookup) */
+  renderToHe: Uint32Array;
+  /** halfEdge -> renderVert index */
+  heToRenderVert: Uint32Array;
+}
+
+export interface BinaryBufferSlice {
+  byteOffset: number;
+  byteLength: number;
+  dtype: 'f32' | 'u32' | 'u16' | 'u8' | 'i32';
+}
+
+export interface ArchetypeManifest {
+  formatVersion: 1;
+  id: string;
+  version: string;
+  bindPose: BindPose;
+  topologyHash: string;
+  tagsHash: string;
+  vertCount: number;
+  faceCount: number;
+  eyePivotOffset: Vec3Tuple;
+  joints: JointDef[];
+  morphNames: string[];
+  buffers: {
+    positions: BinaryBufferSlice;
+    quads: BinaryBufferSlice;
+    cornerUvs: BinaryBufferSlice;
+    boneIndices: BinaryBufferSlice;
+    boneWeights: BinaryBufferSlice;
+    vertZone: BinaryBufferSlice;
+    vertFlags: BinaryBufferSlice;
+    faceZone: BinaryBufferSlice;
+    faceMaterial: BinaryBufferSlice;
+    heCrease: BinaryBufferSlice;
+    heFlags: BinaryBufferSlice;
+    outlineWidth: BinaryBufferSlice;
+    faceNormalBlend: BinaryBufferSlice;
+    morphDeltas?: BinaryBufferSlice;
+  };
+}
+
+export interface ArchetypeBundle {
+  manifest: ArchetypeManifest;
+  mesh: QuadMesh;
+  joints: JointDef[];
+  morphs: MorphTargetDef[];
+}
+
+export interface ProportionParams {
+  /** Global stature multiplier [0.75..1.25], 1.0 = base */
+  height: number;
+  /** Leg length multiplier [0.75..1.35], 1.0 = base */
+  legLength: number;
+  /** Shoulder breadth multiplier [0.75..1.30], 1.0 = base */
+  shoulderWidth: number;
+  /** Hip / pelvis width multiplier [0.75..1.35], 1.0 = base */
+  hipWidth: number;
+  /** Head scale multiplier [0.80..1.30], 1.0 = base */
+  headScale: number;
+}
+
+export interface MaterialPalette {
+  skinBase: string;
+  skinShadow: string;
+  outlineColor: string;
+  eyeColor: string;
+}
+
+export interface PosePreviewState {
+  enabled: boolean;
+  skinningMode: SkinningMode;
+  clipName: 'idle' | 'wave' | 'squat';
+  timeSec: number;
+}
+
+export interface ExportSettings {
+  outlinePacking: OutlinePackingMode;
+  flipOutlineV: boolean;
+  bakeTPose: boolean;
+  embedControlRigMeta: boolean;
+}
+
+export interface CharacterRecipe {
+  schemaVersion: 2;
+  archetype: {
+    id: string;
+    version: string;
+    topologyHash: string;
+    tagsHash: string;
+    eyePivotOffset: Vec3Tuple;
+  };
+  proportions: ProportionParams;
+  materials: MaterialPalette;
+  pose: PosePreviewState;
+  export: ExportSettings;
+}
+
+export interface RenderSnapshot {
+  frameId: number;
+  topologyRevision: number;
+  renderVertCount: number;
+  indexCount: number;
+  positions: Float32Array;     // renderVertCount * 3
+  normals: Float32Array;       // renderVertCount * 3
+  tangents: Float32Array;      // renderVertCount * 4 (xyz + handedness w)
+  uv0: Float32Array;           // renderVertCount * 2
+  outlineOct: Float32Array;    // renderVertCount * 2 (tangent-space oct-encoded TEXCOORD_1)
+  outlineParams: Float32Array; // renderVertCount * 2 ([width, aoBias] TEXCOORD_2)
+  indices: Uint32Array;        // indexCount (triangulated)
+  evalTimeMs: number;
+}
+
+export interface ControlRigMeta {
+  schemaVersion: 1;
+  bindPose: BindPose;
+  eyePivotOffset: Vec3Tuple;
+  limbChains: {
+    armL: string[];
+    armR: string[];
+    legL: string[];
+    legR: string[];
+  };
+  poleHints: {
+    elbowL: Vec3Tuple;
+    elbowR: Vec3Tuple;
+    kneeL: Vec3Tuple;
+    kneeR: Vec3Tuple;
+  };
+  footRollPivots: {
+    heelL: Vec3Tuple;
+    toeL: Vec3Tuple;
+    heelR: Vec3Tuple;
+    toeR: Vec3Tuple;
+  };
+  morphNames: string[];
+}
+
+export type WorkerInMessage =
+  | { type: 'init'; manifest: ArchetypeManifest; binary: ArrayBuffer; recipe: CharacterRecipe }
+  | { type: 'update'; recipe: CharacterRecipe }
+  | { type: 'export_glb'; recipe: CharacterRecipe; requestId: number }
+  | {
+      type: 'recycle';
+      buffers: {
+        positions: ArrayBuffer;
+        normals: ArrayBuffer;
+        tangents: ArrayBuffer;
+        uv0: ArrayBuffer;
+        outlineOct: ArrayBuffer;
+        outlineParams: ArrayBuffer;
+        indices: ArrayBuffer;
+      };
+    };
+
+export type WorkerOutMessage =
+  | { type: 'ready'; vertCount: number; faceCount: number; jointCount: number; topologyHash: string; tagsHash: string }
+  | { type: 'snapshot'; snapshot: RenderSnapshot }
+  | { type: 'glb_ready'; requestId: number; glb: ArrayBuffer }
+  | { type: 'error'; message: string };
