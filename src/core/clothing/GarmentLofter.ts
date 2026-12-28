@@ -1,3 +1,4 @@
+import { findJointByPriority } from '../rig/JointLookup.ts';
 import {
   ZoneId,
   type JointDef,
@@ -38,7 +39,7 @@ export function buildLoftedSkirt(
   spec: SkirtLoftSpec,
   flipOutlineV: boolean,
 ): GarmentMeshPart {
-  const hipsIdx = findJointIdx(joints, /^(hips|pelvis|root)$/i, 0);
+  const hipsIdx = Math.max(0, findJointByPriority(joints, /^(hips|pelvis)$/i, /^root$/i));
   const legLIdx = findJointIdx(joints, /^upper_?leg_?l|^thigh_?l/i, hipsIdx);
   const legRIdx = findJointIdx(joints, /^upper_?leg_?r|^thigh_?r/i, hipsIdx);
 
@@ -116,7 +117,7 @@ export function buildLoftedSkirt(
 
       const vIdx = positions.length / 3;
       positions.push(px, py, pz);
-      uv0.push(u, 1 - t);
+      uv0.push(u, t); // top-left origin: waist at v = 0
       outlineWidths.push(0.95);
 
       // Smooth skin weight blend: Hips at waist -> UpperLeg_L/R toward hem

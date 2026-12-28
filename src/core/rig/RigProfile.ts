@@ -1,4 +1,5 @@
 import { restWorldRotation, worldVecToRestLocal } from './RestFrames.ts';
+import { findJointByPriority } from './JointLookup.ts';
 import {
   MaterialSlot,
   ZoneId,
@@ -132,8 +133,8 @@ export function synthesizeExportRigProfile(
   const colliders: SpringColliderSpec[] = [];
   const springChains: SpringChainSpec[] = [];
 
-  const hipsIdx = findJointIdx(joints, /^(hips|pelvis|root)$/i);
-  const chestIdx = findJointIdx(joints, /^(chest|upper_?chest|spine)$/i);
+  const hipsIdx = findJointByPriority(joints, /^(hips|pelvis)$/i, /^root$/i);
+  const chestIdx = findJointByPriority(joints, /^chest$/i, /^upper_?chest$/i, /^spine/i);
   const headIdx = findJointIdx(joints, /^head$/i);
   const laLIdx = findJointIdx(joints, /^lower_?arm_?l$|^forearm_?l$/i);
   const haLIdx = findJointIdx(joints, /^hand_?l$/i);

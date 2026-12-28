@@ -3,8 +3,9 @@
 Reads `controlRigMeta` (embedded on the imported glTF/VRM Armature custom property
 or provided via `--meta path/to/meta.json`) and generates a clean control rig layer
 (CTRL_*, MCH_*) with IK chains, pole targets, foot-roll pivots, eye-aim tracking,
-twist-bone roll drivers, and morph custom-property drivers — leaving all DEF bones
-untouched at unit scale [1, 1, 1].
+twist-bone roll constraints, and one custom property per morph on CTRL_Root (not yet
+wired to shape keys with drivers) — leaving all DEF bones untouched at unit scale
+[1, 1, 1].
 
 Can be tested outside Blender via `build_control_rig_plan(meta)` using stdlib Python 3.
 """
@@ -228,14 +229,17 @@ def main(argv: List[str] | None = None) -> int:
     else:
         meta = {}
 
-    if args.dry_run or "bpy" not in sys.modules:
-        try:
-            import bpy  # type: ignore  # noqa: F401
-        except ImportError:
-            print(json.dumps(build_control_rig_plan(meta), indent=2))
-            return 0
+    def print_plan() -> int:
+        print(json.dumps(build_control_rig_plan(meta), indent=2))
+        return 0
 
-    import bpy  # type: ignore
+    if args.dry_run:
+        return print_plan()
+
+    try:
+        import bpy  # type: ignore
+    except ImportError:
+        return print_plan()
 
     arm_obj = bpy.data.objects.get(args.armature) if args.armature else bpy.context.active_object
     if arm_obj is None or arm_obj.type != "ARMATURE":

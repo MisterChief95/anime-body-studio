@@ -17,7 +17,6 @@
     type HairPresetId,
     type HairProfileType,
     type HairTipMode,
-    type MaterialPalette,
     type OcclusionMode,
     type OutfitPresetId,
     type OutlinePackingMode,
@@ -43,6 +42,7 @@
     createDefaultPoseIkState,
     createDefaultRecipe,
     deserializeRecipe,
+    rebindRecipeToArchetype,
     serializeRecipe,
   } from '../core/io/RecipeSchema.ts';
   import { DragSessionGuard } from '../renderer/BufferRecycleHelper.ts';
@@ -177,6 +177,7 @@
   let errorMessage = $state<string | null>(null);
   let hasArchetype = $state(false);
   let loadSeq = 0;
+  let committedSeq = 0;
   let isExporting = $state(false);
   let isDragOverViewport = $state(false);
 
@@ -206,6 +207,8 @@
   }
 
   function handleUndo(): void {
+    // Mid-drag, this would pop the previous command and strand the drag without an undo entry.
+    if (dragGuard.isDragging()) return;
     const prev = history.undo();
     if (!prev) return;
     historyTick++;
@@ -216,6 +219,8 @@
   }
 
   function handleRedo(): void {
+    // Mid-drag, this would pop the previous command and strand the drag without an undo entry.
+    if (dragGuard.isDragging()) return;
     const next = history.redo();
     if (!next) return;
     historyTick++;
@@ -624,8 +629,11 @@
     try {
       const text = await file.text();
       const loaded = deserializeRecipe(text);
-      if (loaded.archetype.topologyHash !== baseArchetypeMeta.topologyHash) {
-        statusMessage = `Loaded recipe (warning: topologyHash mismatch ${loaded.archetype.topologyHash})`;
+      if (hasArchetype && loaded.archetype.topologyHash !== baseArchetypeMeta.topologyHash) {
+        const dropped = loaded.sculpt.deltas.length;
+        rebindRecipeToArchetype(loaded, baseArchetypeMeta);
+        statusMessage = `Loaded "${file.name}" from a different base mesh` +
+          (dropped > 0 ? ` (dropped ${dropped} sculpt deltas)` : '');
       } else {
         statusMessage = `Loaded recipe "${file.name}"`;
       }
@@ -642,8 +650,13 @@
     try {
       statusMessage = 'Loading archetype...';
       errorMessage = null;
-      const loaded = await workerClient.loadArchetypeFromFiles(files);
+      const loaded = await workerClient.readArchetypeFiles(files);
+      // A newer load started while reading: never hand the worker an older bundle.
       if (seq !== loadSeq) return;
+      await workerClient.init(loaded.manifest, loaded.binary, loaded.recipe);
+      // The worker accepted this bundle, so commit it unless a newer one already did.
+      if (seq < committedSeq) return;
+      committedSeq = seq;
       baseArchetypeMeta = {
         id: loaded.manifest.id,
         version: loaded.manifest.version,
@@ -660,8 +673,13 @@
       viewport?.setPalette(recipe.materials);
       viewport?.setClothingColors(recipe.clothing.topColor, recipe.clothing.bottomColor);
       statusMessage = `Loaded archetype ${loaded.manifest.id}@${loaded.manifest.version}`;
+      // Override any slider update sent with the previous recipe while init was in flight.
+      workerClient.update(recipe);
     } catch (err) {
       if (seq !== loadSeq) return;
+      // Apply any edits skipped while the rejected bundle was in flight.
+      workerClient.update(recipe);
+      statusMessage = 'Archetype load failed';
       errorMessage = err instanceof Error ? err.message : String(err);
     }
   }

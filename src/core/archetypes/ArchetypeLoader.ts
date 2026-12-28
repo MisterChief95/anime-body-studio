@@ -68,11 +68,14 @@ function findJointPos(joints: JointDef[], name: string, fallback: Vec3Tuple): Ve
 
 /**
  * Derives clean control-rig landmarks for extras.controlRigMeta from current rest joints.
+ * `exported` describes the evaluated character where it can differ from the manifest.
  */
 export function buildControlRigMeta(
   manifest: ArchetypeManifest,
   joints: JointDef[],
+  exported: Partial<Pick<ControlRigMeta, 'bindPose' | 'eyePivotOffset' | 'morphNames'>> = {},
 ): ControlRigMeta {
+  const eyePivotOffset = exported.eyePivotOffset ?? manifest.eyePivotOffset;
   const elbowL = findJointPos(joints, 'LowerArm_L', [0.35, 1.3, 0]);
   const elbowR = findJointPos(joints, 'LowerArm_R', [-0.35, 1.3, 0]);
   const kneeL = findJointPos(joints, 'LowerLeg_L', [0.1, 0.45, 0]);
@@ -84,12 +87,8 @@ export function buildControlRigMeta(
 
   return {
     schemaVersion: 1,
-    bindPose: manifest.bindPose,
-    eyePivotOffset: [
-      manifest.eyePivotOffset[0],
-      manifest.eyePivotOffset[1],
-      manifest.eyePivotOffset[2],
-    ],
+    bindPose: exported.bindPose ?? manifest.bindPose,
+    eyePivotOffset: [eyePivotOffset[0], eyePivotOffset[1], eyePivotOffset[2]],
     limbChains: {
       armL: ['Shoulder_L', 'UpperArm_L', 'LowerArm_L', 'Hand_L'],
       armR: ['Shoulder_R', 'UpperArm_R', 'LowerArm_R', 'Hand_R'],
@@ -108,6 +107,6 @@ export function buildControlRigMeta(
       heelR: [footR[0], 0, footR[2] - 0.06],
       toeR: [toeR[0], 0, toeR[2] + 0.03],
     },
-    morphNames: [...manifest.morphNames],
+    morphNames: [...(exported.morphNames ?? manifest.morphNames)],
   };
 }

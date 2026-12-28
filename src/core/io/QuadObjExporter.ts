@@ -8,6 +8,8 @@ export interface QuadObjLayerInput {
   uv0: Float32Array;
   quads: Uint32Array;
   extraTris?: Uint32Array;
+  /** Per-vertex `MaterialSlot`s; when given, each quad takes its first corner's material. */
+  materialSlots?: Float32Array;
 }
 
 export interface QuadObjExportInput {
@@ -92,7 +94,8 @@ export function exportQuadObj(input: QuadObjExportInput): string {
       const vi = bm.heVert[h];
       const u = bm.heUv[h * 2];
       const v = bm.heUv[h * 2 + 1];
-      lines.push(`vt ${fmt(u)} ${fmt(v)}`);
+      // Internal UVs have a top-left origin; OBJ is bottom-left.
+      lines.push(`vt ${fmt(u)} ${fmt(1 - v)}`);
       const v1 = vOffset + vi;
       const vt1 = vtOffset + emittedUvs;
       const vn1 = vnOffset + vi;
@@ -111,7 +114,17 @@ export function exportQuadObj(input: QuadObjExportInput): string {
     const vertCount = Math.floor(layer.positions.length / 3);
     if (vertCount === 0) continue;
     lines.push(`g ${layer.name}`);
-    lines.push(`usemtl ${layer.materialName}`);
+    let layerMat = '';
+    if (!layer.materialSlots) lines.push(`usemtl ${layer.materialName}`);
+
+    const useSlotMaterial = (vert: number): void => {
+      if (!layer.materialSlots) return;
+      const matName = slotMaterialName(layer.materialSlots[vert]);
+      if (matName !== layerMat) {
+        layerMat = matName;
+        lines.push(`usemtl ${matName}`);
+      }
+    };
 
     for (let v = 0; v < vertCount; v++) {
       const o = v * 3;
@@ -119,7 +132,7 @@ export function exportQuadObj(input: QuadObjExportInput): string {
     }
     for (let v = 0; v < vertCount; v++) {
       const o = v * 2;
-      lines.push(`vt ${fmt(layer.uv0[o])} ${fmt(layer.uv0[o + 1])}`);
+      lines.push(`vt ${fmt(layer.uv0[o])} ${fmt(1 - layer.uv0[o + 1])}`);
     }
     for (let v = 0; v < vertCount; v++) {
       const o = v * 3;
@@ -131,6 +144,7 @@ export function exportQuadObj(input: QuadObjExportInput): string {
       const b = layer.quads[q + 1];
       const c = layer.quads[q + 2];
       const d = layer.quads[q + 3];
+      useSlotMaterial(a);
       lines.push(
         `f ${vOffset + a}/${vtOffset + a}/${vnOffset + a} ${vOffset + b}/${vtOffset + b}/${vnOffset + b} ${vOffset + c}/${vtOffset + c}/${vnOffset + c} ${vOffset + d}/${vtOffset + d}/${vnOffset + d}`,
       );
@@ -141,6 +155,7 @@ export function exportQuadObj(input: QuadObjExportInput): string {
         const a = layer.extraTris[t];
         const b = layer.extraTris[t + 1];
         const c = layer.extraTris[t + 2];
+        useSlotMaterial(a);
         lines.push(
           `f ${vOffset + a}/${vtOffset + a}/${vnOffset + a} ${vOffset + b}/${vtOffset + b}/${vnOffset + b} ${vOffset + c}/${vtOffset + c}/${vnOffset + c}`,
         );

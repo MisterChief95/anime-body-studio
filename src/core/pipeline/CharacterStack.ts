@@ -1058,6 +1058,17 @@ export class CharacterStack {
     });
   }
 
+  private buildExportRigMeta(recipe: CharacterRecipe, baked: BakedCharacterRest, bakeTPose: boolean) {
+    const manifest = this.bundle!.manifest;
+    // bakeTPoseInPlace only changes the pose when the rig carries A-to-T rotations.
+    const posedAsT = bakeTPose && baked.joints.some((j) => j.aToTRot !== undefined);
+    return buildControlRigMeta(manifest, baked.joints, {
+      bindPose: posedAsT ? 't_pose' : manifest.bindPose,
+      eyePivotOffset: recipe.face.eyePivotOffset,
+      morphNames: baked.morphs.map((m) => m.name),
+    });
+  }
+
   private mergeLayersForExport(
     bodyAttrs: ReturnType<typeof computeRenderGeometryAttributes>,
     bakedMesh: QuadMesh,
@@ -1090,8 +1101,9 @@ export class CharacterStack {
         outlineOct: bodyAttrs.outlineOct,
         outlineParams: bodyAttrs.outlineParams,
         indices: topo.indices,
-        boneIndices: topo.renderBoneIndices,
-        boneWeights: topo.renderBoneWeights,
+        // Copies: VRM export rebinds these in place, and the originals are cached.
+        boneIndices: topo.renderBoneIndices.slice(),
+        boneWeights: topo.renderBoneWeights.slice(),
         triangleMaterials: topo.triangleMaterials,
         extraVerts: 0,
       };
@@ -1215,7 +1227,7 @@ export class CharacterStack {
     const splitMorphs = this.buildSplitMorphs(baked, topo, merged.extraVerts);
 
     const controlRigMeta = recipe.export.embedControlRigMeta
-      ? buildControlRigMeta(this.bundle.manifest, baked.joints)
+      ? this.buildExportRigMeta(recipe, baked, recipe.export.bakeTPose)
       : undefined;
 
     const testAnimation = includeTestAnimation
@@ -1288,7 +1300,7 @@ export class CharacterStack {
     const splitMorphs = this.buildSplitMorphs(baked, topo, merged.extraVerts);
 
     const controlRigMeta = recipe.export.embedControlRigMeta
-      ? buildControlRigMeta(this.bundle.manifest, baked.joints)
+      ? this.buildExportRigMeta(recipe, baked, true)
       : undefined;
 
     const pivots = computeEyePivots(baked.mesh, baked.joints, recipe.face.eyePivotOffset);
@@ -1404,6 +1416,7 @@ export class CharacterStack {
         normals: clothing.normals,
         uv0: clothing.uv0,
         quads: clothing.quads,
+        materialSlots: clothing.materialSlots,
       });
     }
 

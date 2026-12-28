@@ -1,3 +1,4 @@
+import { findJointByPriority } from '../rig/JointLookup.ts';
 import {
   MaterialSlot,
   type ControlRigMeta,
@@ -119,10 +120,11 @@ export interface VrmValidationResult extends GlbValidationResult {
 interface BoneMatcher {
   vrmName: string;
   pattern: RegExp;
+  fallback?: RegExp;
 }
 
 const HUMANOID_MATCHERS: readonly BoneMatcher[] = [
-  { vrmName: 'hips', pattern: /^(hips|pelvis|root)$/i },
+  { vrmName: 'hips', pattern: /^(hips|pelvis)$/i, fallback: /^root$/i },
   { vrmName: 'spine', pattern: /^spine(_?0?1)?$/i },
   { vrmName: 'chest', pattern: /^(chest|upper_?spine|spine_?0?2)$/i },
   { vrmName: 'upperChest', pattern: /^(upper_?chest|spine_?0?3)$/i },
@@ -155,7 +157,11 @@ export function mapJointsToVrmHumanoid(
   const humanBones: Record<string, { node: number }> = {};
 
   for (const matcher of HUMANOID_MATCHERS) {
-    const idx = joints.findIndex((j) => matcher.pattern.test(j.name));
+    const idx = findJointByPriority(
+      joints,
+      matcher.pattern,
+      ...(matcher.fallback ? [matcher.fallback] : []),
+    );
     if (idx >= 0) {
       humanBones[matcher.vrmName] = { node: skinJointNodeIndices[idx] };
     }

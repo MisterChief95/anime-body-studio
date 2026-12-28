@@ -4,19 +4,12 @@ import { faceOf, slotOf } from './QuadMesh.ts';
 const DIAG_TIE_EPS = Math.fround(1e-5);
 
 /**
- * Deterministically triangulates an all-quad mesh using the shared RenderVertexTable.
- * Diagonal choices (0-2 vs 1-3) prefer the shortest / least-creased diagonal and
- * are mirrored identically across `mirrorBaseHe` so left/right silhouettes match.
+ * Picks each quad's diagonal (0 => 0-2, 1 => 1-3): shortest / least-creased, mirrored
+ * identically across `mirrorBaseHe` so left/right silhouettes match.
  */
-export function triangulateQuadMesh(
-  mesh: QuadMesh,
-  table: RenderVertexTable,
-): Uint32Array {
+export function chooseQuadDiagonals(mesh: QuadMesh): Uint8Array {
   const { faceCount, pos, heVert, heCrease, mirrorBaseHe } = mesh;
-  const { heToRenderVert } = table;
-
-  const indices = new Uint32Array(faceCount * 6);
-  const choices = new Uint8Array(faceCount); // 0 => (0,2), 1 => (1,3)
+  const choices = new Uint8Array(faceCount);
   const hasMirrorMap = mirrorBaseHe.length >= faceCount * 4;
 
   for (let f = 0; f < faceCount; f++) {
@@ -80,6 +73,30 @@ export function triangulateQuadMesh(
     }
 
     choices[f] = choice;
+  }
+
+  return choices;
+}
+
+/**
+ * Deterministically triangulates an all-quad mesh using the shared RenderVertexTable,
+ * with diagonals from `chooseQuadDiagonals`.
+ */
+export function triangulateQuadMesh(
+  mesh: QuadMesh,
+  table: RenderVertexTable,
+): Uint32Array {
+  const { faceCount } = mesh;
+  const { heToRenderVert } = table;
+
+  const indices = new Uint32Array(faceCount * 6);
+  const choices = chooseQuadDiagonals(mesh);
+
+  for (let f = 0; f < faceCount; f++) {
+    const h0 = f * 4;
+    const h1 = h0 + 1;
+    const h2 = h0 + 2;
+    const h3 = h0 + 3;
 
     const r0 = heToRenderVert[h0];
     const r1 = heToRenderVert[h1];
@@ -87,7 +104,7 @@ export function triangulateQuadMesh(
     const r3 = heToRenderVert[h3];
 
     const out = f * 6;
-    if (choice === 0) {
+    if (choices[f] === 0) {
       indices[out] = r0;
       indices[out + 1] = r1;
       indices[out + 2] = r2;

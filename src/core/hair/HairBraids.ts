@@ -83,7 +83,7 @@ export function appendQuadBraid(
   }
   for (let k = 0; k < tieSegs; k++) {
     const kn = (k + 1) % tieSegs;
-    target.addQuad(tieA[k], tieA[kn], tieB[kn], tieB[k]);
+    target.addQuad(tieA[k], tieB[k], tieB[kn], tieA[kn]);
   }
 
   // Alternating interlocking chevron lobes (each lobe is a closed 3-ring x 4-side quad pill)
@@ -153,11 +153,11 @@ export function appendQuadBraid(
     for (let st = 0; st < 2; st++) {
       for (let k = 0; k < 4; k++) {
         const kn = (k + 1) % 4;
-        target.addQuad(rings[st][k], rings[st][kn], rings[st + 1][kn], rings[st + 1][k]);
+        target.addQuad(rings[st][k], rings[st + 1][k], rings[st + 1][kn], rings[st][kn]);
       }
     }
-    target.addQuad(rings[0][3], rings[0][2], rings[0][1], rings[0][0]);
-    target.addQuad(rings[2][0], rings[2][1], rings[2][2], rings[2][3]);
+    target.addQuad(rings[0][0], rings[0][1], rings[0][2], rings[0][3]);
+    target.addQuad(rings[2][3], rings[2][2], rings[2][1], rings[2][0]);
   }
 
   // Tail tuft (100% quad in blunt mode, pointed fan in pointed mode)
@@ -209,9 +209,9 @@ export function appendQuadBraid(
   if (spec.tipMode === 'blunt') {
     for (let k = 0; k < 4; k++) {
       const kn = (k + 1) % 4;
-      target.addQuad(rootRing[k], rootRing[kn], tipRing[kn], tipRing[k]);
+      target.addQuad(rootRing[k], tipRing[k], tipRing[kn], rootRing[kn]);
     }
-    target.addQuad(tipRing[0], tipRing[1], tipRing[2], tipRing[3]);
+    target.addQuad(tipRing[3], tipRing[2], tipRing[1], tipRing[0]);
   } else {
     const tipV = target.addVert(
       [
@@ -229,7 +229,7 @@ export function appendQuadBraid(
     );
     for (let k = 0; k < 4; k++) {
       const kn = (k + 1) % 4;
-      target.addTri(rootRing[k], rootRing[kn], tipV);
+      target.addTri(rootRing[kn], rootRing[k], tipV);
     }
   }
 

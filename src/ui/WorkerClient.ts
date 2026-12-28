@@ -21,11 +21,17 @@ export interface WorkerClientCallbacks {
 
 export interface LoadedArchetypeResult {
   manifest: ArchetypeManifest;
+  binary: ArrayBuffer;
   recipe: CharacterRecipe;
 }
 
 interface PendingExport {
   resolve: (glb: ArrayBuffer) => void;
+  reject: (err: Error) => void;
+}
+
+interface PendingInit {
+  resolve: () => void;
   reject: (err: Error) => void;
 }
 
@@ -39,7 +45,9 @@ export class WorkerClient {
   private readonly callbacks: WorkerClientCallbacks;
   private readonly pendingExports = new Map<number, PendingExport>();
   private readonly pendingTextExports = new Map<number, PendingTextExport>();
+  private readonly pendingInits = new Map<number, PendingInit>();
   private nextRequestId = 1;
+  private hasBundle = false;
   private disposed = false;
 
   constructor(callbacks: WorkerClientCallbacks = {}) {
@@ -64,7 +72,8 @@ export class WorkerClient {
     };
   }
 
-  async loadArchetypeFromFiles(
+  /** Reads and parses a bundle. Does not touch the worker; pass the result to `init`. */
+  async readArchetypeFiles(
     filesInput: FileList | File[],
   ): Promise<LoadedArchetypeResult> {
     const files = Array.from(filesInput);
@@ -98,27 +107,36 @@ export class WorkerClient {
       eyePivotOffset: manifest.eyePivotOffset,
     });
 
-    this.init(manifest, binary, recipe);
-    return { manifest, recipe };
+    return { manifest, binary, recipe };
   }
 
   init(
     manifest: ArchetypeManifest,
     binary: ArrayBuffer,
     recipe: CharacterRecipe,
-  ): void {
-    if (this.disposed) return;
+  ): Promise<void> {
+    if (this.disposed) {
+      return Promise.reject(new Error('WorkerClient has been disposed'));
+    }
+    const requestId = this.nextRequestId++;
     const msg: WorkerInMessage = {
       type: 'init',
       manifest,
       binary,
       recipe: cloneRecipe(recipe),
+      requestId,
     };
-    this.worker.postMessage(msg, [binary]);
+    return new Promise<void>((resolve, reject) => {
+      this.pendingInits.set(requestId, { resolve, reject });
+      this.worker.postMessage(msg, [binary]);
+    });
   }
 
   update(recipe: CharacterRecipe): void {
     if (this.disposed) return;
+    // Nothing to evaluate before a first load. While an init is in flight the recipe
+    // still belongs to the old archetype; App sends a fresh update once it settles.
+    if (!this.hasBundle || this.pendingInits.size > 0) return;
     const msg: WorkerInMessage = {
       type: 'update',
       recipe: cloneRecipe(recipe),
@@ -199,6 +217,11 @@ export class WorkerClient {
     if (this.disposed) return;
     switch (msg.type) {
       case 'ready':
+        this.hasBundle = true;
+        if (msg.requestId !== undefined) {
+          this.pendingInits.get(msg.requestId)?.resolve();
+          this.pendingInits.delete(msg.requestId);
+        }
         this.callbacks.onReady?.(msg);
         break;
       case 'snapshot':
@@ -228,14 +251,33 @@ export class WorkerClient {
         }
         break;
       }
-      case 'error':
-        this.rejectPendingExports(new Error(msg.message));
-        this.callbacks.onError?.(msg.message);
+      case 'error': {
+        // A request-scoped error goes to its caller only; others are just reported.
+        const id = msg.requestId;
+        const pending =
+          id === undefined
+            ? undefined
+            : (this.pendingInits.get(id) ??
+              this.pendingExports.get(id) ??
+              this.pendingTextExports.get(id));
+        if (id !== undefined && pending) {
+          this.pendingInits.delete(id);
+          this.pendingExports.delete(id);
+          this.pendingTextExports.delete(id);
+          pending.reject(new Error(msg.message));
+        } else {
+          this.callbacks.onError?.(msg.message);
+        }
         break;
+      }
     }
   }
 
   private rejectPendingExports(error: Error): void {
+    for (const pending of this.pendingInits.values()) {
+      pending.reject(error);
+    }
+    this.pendingInits.clear();
     for (const pending of this.pendingExports.values()) {
       pending.reject(error);
     }

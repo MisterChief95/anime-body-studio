@@ -112,7 +112,8 @@ export function appendPulledBackScalpDome(
         }
       }
 
-      row.push(target.addVert([px, py, pz], flowU, flowV, 0.85, headJointIdx, 1.0));
+      // Top-left UV origin: the hairline / far end of the flow sits at the bottom.
+      row.push(target.addVert([px, py, pz], flowU, 1 - flowV, 0.85, headJointIdx, 1.0));
     }
     grid.push(row);
   }
@@ -131,7 +132,7 @@ export function appendPulledBackScalpDome(
   const crownTop = target.addVert(
     [0, cy + ry, cz - rz * 0.06],
     0.5,
-    1.0,
+    0.0,
     0.85,
     headJointIdx,
     1.0,

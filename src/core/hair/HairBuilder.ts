@@ -1,3 +1,4 @@
+import { findJointByPriority } from '../rig/JointLookup.ts';
 import {
   MaterialSlot,
   VertFlag,
@@ -192,7 +193,8 @@ function buildScalpCap(
         const py = bodyMesh.pos[o + 1] + ny * scalpOffset;
         const pz = bodyMesh.pos[o + 2] + nz * scalpOffset;
         const u = 0.5 + Math.atan2(px, pz) / (Math.PI * 2);
-        const v = Math.min(1, Math.max(0, (py - bounds.minY) / bounds.height));
+        // Top-left UV origin: v = 0 at the crown.
+        const v = Math.min(1, Math.max(0, 1 - (py - bounds.minY) / bounds.height));
         outV = acc.addVert([px, py, pz], u, v, 0.85, headJointIdx, 1.0);
         remap[mv] = outV;
       }
@@ -428,7 +430,7 @@ function sweepStrand(
     const r1 = rings[s + 1];
     for (let k = 0; k < pCount; k++) {
       const kn = (k + 1) % pCount;
-      acc.addQuad(r0[k], r0[kn], r1[kn], r1[k]);
+      acc.addQuad(r0[k], r1[k], r1[kn], r0[kn]);
     }
   }
 
@@ -451,8 +453,8 @@ function sweepStrand(
         }
       }
     };
-    capLoop(rings[0], true);
-    capLoop(rings[rings.length - 1], false);
+    capLoop(rings[0], false);
+    capLoop(rings[rings.length - 1], true);
   } else if (tipMode === 'pointed' && rings.length > 0) {
     const tipFrame = frames[frames.length - 1];
     const belowNeck = Math.max(0, Math.min(1, (neckY - tipFrame.pos[1]) / (bounds.height * 1.2)));
@@ -470,7 +472,7 @@ function sweepStrand(
     const lastRing = rings[rings.length - 1];
     for (let k = 0; k < pCount; k++) {
       const kn = (k + 1) % pCount;
-      acc.addTri(lastRing[k], lastRing[kn], tipVert);
+      acc.addTri(lastRing[kn], lastRing[k], tipVert);
     }
   }
 }
@@ -739,7 +741,8 @@ export function generateBasicHair(
 
   const bounds = computeHeadFaceBounds(bodyMesh, joints);
   const headJointIdx = findJointIndex(joints, /^head$/i, 0);
-  const chestJointIdx = findJointIndex(joints, /^(chest|upper_?chest|neck|spine)$/i, headJointIdx);
+  const chestIdx = findJointByPriority(joints, /^chest$/i, /^upper_?chest$/i, /^neck$/i, /^spine/i);
+  const chestJointIdx = chestIdx >= 0 ? chestIdx : headJointIdx;
   const acc = new HairMeshAccumulator();
   const profilePts = getHairProfilePoints(hair.profile);
   const boneChains: HairBoneChainDef[] = [];

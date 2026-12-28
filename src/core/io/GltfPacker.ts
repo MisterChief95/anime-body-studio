@@ -1,4 +1,5 @@
 import { worldDeltaToRestLocal } from '../rig/RestFrames.ts';
+import { findJointByPriority } from '../rig/JointLookup.ts';
 import type {
   ControlRigMeta,
   ExportSettings,
@@ -235,14 +236,14 @@ export function createProceduralTestAnimation(
   const times = new Float32Array([0.0, 0.5, 1.0, 1.5, 2.0]);
   const channels: GlbAnimationChannelInput[] = [];
 
-  const findJoint = (pattern: RegExp, fallbackIdx: number): number => {
-    const idx = joints.findIndex((j) => pattern.test(j.name));
+  const findJoint = (fallbackIdx: number, ...patterns: RegExp[]): number => {
+    const idx = findJointByPriority(joints, ...patterns);
     if (idx >= 0) return idx;
     return Math.min(fallbackIdx, joints.length - 1);
   };
 
   if (clipName === 'idle') {
-    const spineIdx = findJoint(/spine|chest|torso|hips|root/i, 0);
+    const spineIdx = findJoint(0, /spine|chest|torso/i, /hips|pelvis/i, /root/i);
     const j = joints[spineIdx];
     const baseRot = normalizeQuatTuple(j.restLocalRot);
     const angles = [0, 0.04, 0, -0.04, 0];
@@ -263,7 +264,13 @@ export function createProceduralTestAnimation(
   }
 
   // Wave clip: animate shoulder/upper arm + optional forearm/elbow
-  const armIdx = findJoint(/upper_?arm_?l|shoulder_?l|arm_?l|upperarm/i, Math.min(1, joints.length - 1));
+  const armIdx = findJoint(
+    Math.min(1, joints.length - 1),
+    /upper_?arm_?l/i,
+    /upperarm/i,
+    /^arm_?l/i,
+    /shoulder_?l/i,
+  );
   const armJoint = joints[armIdx];
   const armBase = normalizeQuatTuple(armJoint.restLocalRot);
   const armAngles = [0, 0.45, 0.75, 0.45, 0];

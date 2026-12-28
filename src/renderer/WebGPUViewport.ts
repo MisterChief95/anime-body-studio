@@ -161,6 +161,8 @@ export class WebGPUViewport {
       return null;
     }
     const recycled = this.meshBridge.applySnapshot(snapshot);
+    this.primaryMesh.geometry = this.meshBridge.geometry;
+    this.outlineMesh.geometry = this.meshBridge.geometry;
     this.hasGeometry = snapshot.renderVertCount > 0 && snapshot.indexCount > 0;
     this.primaryMesh.visible = this.hasGeometry;
     this.outlineMesh.visible = this.hasGeometry && this.outlineEnabled;
