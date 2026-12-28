@@ -3,6 +3,7 @@ import type {
   ArchetypeBundle,
   ArchetypeManifest,
   CharacterRecipe,
+  ClothingParams,
   FaceShapeParams,
   HairParams,
   ProportionParams,
@@ -22,6 +23,9 @@ import {
   ensureStandardExpressionMorphs,
 } from '../face/FaceMorphs.ts';
 import { generateBasicHair, type HairGeometryOutput } from '../hair/HairBuilder.ts';
+import { generateClothing, type ClothingGeometryOutput } from '../clothing/ClothingBuilder.ts';
+import { cullOccludedBodyFaces } from '../clothing/OcclusionCuller.ts';
+import { packUvAtlasSkyline, remapUvsIntoRect, type UvIslandRect } from '../clothing/UvAtlasPacker.ts';
 import { applyLimbAnatomy } from '../mesh/LimbAnatomy.ts';
 import { faceOf } from '../mesh/QuadMesh.ts';
 import { buildRenderVertexTable } from '../mesh/RenderVertexTable.ts';
@@ -163,6 +167,33 @@ function getHairTopologySignature(h: HairParams): string {
   return `${h.preset}|${h.profile}|${h.tipMode}|${h.strandCount}|${h.mirrorSymmetry ? 1 : 0}`;
 }
 
+function getClothingTopologySignature(c: ClothingParams): string {
+  return `${c.top}|${c.bottom}|${c.socks}|${c.occlusionMode}|${c.repackUvAtlas ? 1 : 0}|${c.pleatCount}`;
+}
+
+function sameClothingParams(a: ClothingParams | null, b: ClothingParams): boolean {
+  if (a === null) return false;
+  return (
+    a.outfitPreset === b.outfitPreset &&
+    a.top === b.top &&
+    a.bottom === b.bottom &&
+    a.socks === b.socks &&
+    a.occlusionMode === b.occlusionMode &&
+    a.repackUvAtlas === b.repackUvAtlas &&
+    a.skirtLength === b.skirtLength &&
+    a.skirtFlare === b.skirtFlare &&
+    a.pleatCount === b.pleatCount &&
+    a.pleatDepth === b.pleatDepth &&
+    a.fabricOffset === b.fabricOffset &&
+    a.topColor === b.topColor &&
+    a.bottomColor === b.bottomColor
+  );
+}
+
+function cloneClothingParams(c: ClothingParams): ClothingParams {
+  return { ...c };
+}
+
 function cloneHairParams(h: HairParams): HairParams {
   return {
     preset: h.preset,
@@ -193,6 +224,7 @@ export class CharacterStack {
 
   private topologyRevision = 0;
   private lastHairTopoSig = '';
+  private lastClothingTopoSig = '';
   private lastSubdivLevel: 0 | 1 | 2 = 0;
   private frameId = 0;
 
@@ -214,6 +246,18 @@ export class CharacterStack {
 
   private hairPosedPosScratch: Float32Array | null = null;
   private hairPosedNormScratch: Float32Array | null = null;
+
+  private clothCacheBakedKey: BakedRestCacheKey | null = null;
+  private clothCacheParams: ClothingParams | null = null;
+  private clothCacheFlipV = false;
+  private clothCache: ClothingGeometryOutput | null = null;
+
+  private vrmClothCacheBakedKey: BakedRestCacheKey | null = null;
+  private vrmClothCacheParams: ClothingParams | null = null;
+  private vrmClothCache: ClothingGeometryOutput | null = null;
+
+  private clothPosedPosScratch: Float32Array | null = null;
+  private clothPosedNormScratch: Float32Array | null = null;
 
   private workPosScratch: Float32Array | null = null;
   private workNormScratch: Float32Array | null = null;
@@ -264,6 +308,7 @@ export class CharacterStack {
     this.renderBoneWeights = renderBoneWeights;
     this.topologyRevision += 1;
     this.lastHairTopoSig = '';
+    this.lastClothingTopoSig = '';
     this.lastSubdivLevel = 0;
 
     this.bakedKey = null;
@@ -280,6 +325,14 @@ export class CharacterStack {
     this.vrmHairCache = null;
     this.hairPosedPosScratch = null;
     this.hairPosedNormScratch = null;
+    this.clothCacheBakedKey = null;
+    this.clothCacheParams = null;
+    this.clothCache = null;
+    this.vrmClothCacheBakedKey = null;
+    this.vrmClothCacheParams = null;
+    this.vrmClothCache = null;
+    this.clothPosedPosScratch = null;
+    this.clothPosedNormScratch = null;
     this.workPosScratch = new Float32Array(bundle.mesh.vertCount * 3);
     this.workNormScratch = new Float32Array(bundle.mesh.vertCount * 3);
     this.posedPosScratch = new Float32Array(bundle.mesh.vertCount * 3);
@@ -534,8 +587,97 @@ export class CharacterStack {
     return this.hairCache;
   }
 
+  private ensureClothing(
+    recipe: CharacterRecipe,
+    baked: BakedCharacterRest,
+    forceBakeTPose: boolean,
+    flipOutlineV: boolean,
+  ): ClothingGeometryOutput | null {
+    if (
+      recipe.clothing.top === 'none' &&
+      recipe.clothing.bottom === 'none' &&
+      recipe.clothing.socks === 'none'
+    ) {
+      return null;
+    }
+
+    const sculptSig = getSculptSignature(recipe.sculpt.deltas);
+    if (forceBakeTPose && !recipe.export.bakeTPose) {
+      const bakedMatches =
+        this.vrmClothCacheBakedKey !== null &&
+        sameBakeKey(
+          this.vrmClothCacheBakedKey,
+          recipe.proportions,
+          recipe.anatomy,
+          recipe.face.shape,
+          recipe.symmetry.body,
+          recipe.subdivLevel,
+          sculptSig,
+          true,
+        );
+      if (bakedMatches && sameClothingParams(this.vrmClothCacheParams, recipe.clothing)) {
+        return this.vrmClothCache;
+      }
+      this.vrmClothCache = generateClothing(baked.mesh, baked.joints, recipe.clothing, false);
+      this.vrmClothCacheBakedKey = this.buildBakedKey(recipe, true);
+      this.vrmClothCacheParams = cloneClothingParams(recipe.clothing);
+      return this.vrmClothCache;
+    }
+
+    const bakedMatches =
+      this.clothCacheBakedKey !== null &&
+      sameBakeKey(
+        this.clothCacheBakedKey,
+        recipe.proportions,
+        recipe.anatomy,
+        recipe.face.shape,
+        recipe.symmetry.body,
+        recipe.subdivLevel,
+        sculptSig,
+        recipe.export.bakeTPose,
+      );
+    if (
+      bakedMatches &&
+      sameClothingParams(this.clothCacheParams, recipe.clothing) &&
+      this.clothCacheFlipV === flipOutlineV
+    ) {
+      return this.clothCache;
+    }
+    this.clothCache = generateClothing(baked.mesh, baked.joints, recipe.clothing, flipOutlineV);
+    this.clothCacheBakedKey = this.buildBakedKey(recipe, recipe.export.bakeTPose);
+    this.clothCacheParams = cloneClothingParams(recipe.clothing);
+    this.clothCacheFlipV = flipOutlineV;
+    return this.clothCache;
+  }
+
+  private applySkylineAtlasIfEnabled(
+    enabled: boolean,
+    bodyUv: Float32Array,
+    hairUv: Float32Array | null,
+    clothUv: Float32Array | null,
+  ): void {
+    if (!enabled) return;
+    const islands: UvIslandRect[] = [{ id: 'body', width: 1.0, height: 1.0 }];
+    if (hairUv) islands.push({ id: 'hair', width: 0.65, height: 0.65 });
+    if (clothUv) islands.push({ id: 'clothing', width: 0.85, height: 0.85 });
+    if (islands.length <= 1) return;
+
+    const packed = packUvAtlasSkyline(islands, 0.015);
+    const byId = new Map(packed.placements.map((p) => [p.id, p]));
+    const bRect = byId.get('body');
+    if (bRect) remapUvsIntoRect(bodyUv, bRect);
+    if (hairUv) {
+      const hRect = byId.get('hair');
+      if (hRect) remapUvsIntoRect(hairUv, hRect);
+    }
+    if (clothUv) {
+      const cRect = byId.get('clothing');
+      if (cRect) remapUvsIntoRect(clothUv, cRect);
+    }
+  }
+
   /**
-   * Computes exact merged (body + hair) vertex and index counts for a recipe
+   * Computes exact merged (culled body + hair + clothing) vertex and index counts
    * so `CoreWorker` can acquire the right-sized buffer slot before calling `evaluate()`.
    */
   getSnapshotCountsForRecipe(recipe: CharacterRecipe): { renderVertCount: number; indexCount: number } {
@@ -544,9 +686,23 @@ export class CharacterStack {
     }
     const { rest: baked, topo } = this.ensureBakedState(recipe);
     const hair = this.ensureHair(recipe, baked, false, recipe.export.flipOutlineV);
+    const clothing = this.ensureClothing(recipe, baked, false, recipe.export.flipOutlineV);
+    const cull = cullOccludedBodyFaces(
+      baked.mesh,
+      topo.indices,
+      topo.triangleMaterials,
+      clothing ? clothing.coveredBodyFaces : [],
+      recipe.clothing.occlusionMode,
+    );
     return {
-      renderVertCount: topo.table.renderVertCount + (hair ? hair.vertCount : 0),
-      indexCount: topo.indices.length + (hair ? hair.indexCount : 0),
+      renderVertCount:
+        topo.table.renderVertCount +
+        (hair ? hair.vertCount : 0) +
+        (clothing ? clothing.vertCount : 0),
+      indexCount:
+        cull.filteredIndices.length +
+        (hair ? hair.indexCount : 0) +
+        (clothing ? clothing.indexCount : 0),
     };
   }
 
@@ -558,22 +714,38 @@ export class CharacterStack {
     }
 
     const hairSig = getHairTopologySignature(recipe.hair);
-    if (this.lastHairTopoSig !== hairSig || this.lastSubdivLevel !== recipe.subdivLevel) {
+    const clothSig = getClothingTopologySignature(recipe.clothing);
+    if (
+      this.lastHairTopoSig !== hairSig ||
+      this.lastClothingTopoSig !== clothSig ||
+      this.lastSubdivLevel !== recipe.subdivLevel
+    ) {
       this.lastHairTopoSig = hairSig;
+      this.lastClothingTopoSig = clothSig;
       this.lastSubdivLevel = recipe.subdivLevel;
       this.topologyRevision += 1;
     }
 
     const { rest: baked, topo } = this.ensureBakedState(recipe);
     const hair = this.ensureHair(recipe, baked, false, recipe.export.flipOutlineV);
+    const clothing = this.ensureClothing(recipe, baked, false, recipe.export.flipOutlineV);
+    const cull = cullOccludedBodyFaces(
+      baked.mesh,
+      topo.indices,
+      topo.triangleMaterials,
+      clothing ? clothing.coveredBodyFaces : [],
+      recipe.clothing.occlusionMode,
+    );
     const table = topo.table;
-    const baseIndices = topo.indices;
+    const baseIndices = cull.filteredIndices;
     const bodyRvCount = table.renderVertCount;
     const bodyIndexCount = baseIndices.length;
     const hairVertCount = hair ? hair.vertCount : 0;
     const hairIndexCount = hair ? hair.indexCount : 0;
-    const rvCount = bodyRvCount + hairVertCount;
-    const indexCount = bodyIndexCount + hairIndexCount;
+    const clothVertCount = clothing ? clothing.vertCount : 0;
+    const clothIndexCount = clothing ? clothing.indexCount : 0;
+    const rvCount = bodyRvCount + hairVertCount + clothVertCount;
+    const indexCount = bodyIndexCount + hairIndexCount + clothIndexCount;
 
     let activeMesh: QuadMesh = baked.mesh;
     const hasExpr =
@@ -712,6 +884,45 @@ export class CharacterStack {
       }
     }
 
+    let clothPos: Float32Array | null = null;
+    let clothNorm: Float32Array | null = null;
+    if (clothing) {
+      if (posedWorldForHair) {
+        if (!this.clothPosedPosScratch || this.clothPosedPosScratch.length !== clothing.vertCount * 3) {
+          this.clothPosedPosScratch = new Float32Array(clothing.vertCount * 3);
+          this.clothPosedNormScratch = new Float32Array(clothing.vertCount * 3);
+        }
+        clothPos = this.clothPosedPosScratch;
+        clothNorm = this.clothPosedNormScratch!;
+        if (recipe.pose.skinningMode === 'dqs') {
+          skinMeshDqs(
+            clothing.positions,
+            clothing.normals,
+            clothing.boneIndices,
+            clothing.boneWeights,
+            baked.joints,
+            posedWorldForHair,
+            clothPos,
+            clothNorm,
+          );
+        } else {
+          skinMeshLbs(
+            clothing.positions,
+            clothing.normals,
+            clothing.boneIndices,
+            clothing.boneWeights,
+            baked.joints,
+            posedWorldForHair,
+            clothPos,
+            clothNorm,
+          );
+        }
+      } else {
+        clothPos = clothing.positions;
+        clothNorm = clothing.normals;
+      }
+    }
+
     const canUseRecycled =
       recycledSlot &&
       recycledSlot.positions.length === rvCount * 3 &&
@@ -740,20 +951,44 @@ export class CharacterStack {
 
     const materialSlots = new Float32Array(rvCount);
     materialSlots.set(topo.renderMaterialSlots, 0);
-    if (hair) {
-      materialSlots.set(hair.materialSlots, bodyRvCount);
-    }
+    let vertCursor = bodyRvCount;
+    let idxCursor = bodyIndexCount;
 
     if (hair && hairPos && hairNorm) {
-      positions.set(hairPos, bodyRvCount * 3);
-      normals.set(hairNorm, bodyRvCount * 3);
-      tangents.set(hair.tangents, bodyRvCount * 4);
-      uv0.set(hair.uv0, bodyRvCount * 2);
-      outlineOct.set(hair.outlineOct, bodyRvCount * 2);
-      outlineParams.set(hair.outlineParams, bodyRvCount * 2);
+      positions.set(hairPos, vertCursor * 3);
+      normals.set(hairNorm, vertCursor * 3);
+      tangents.set(hair.tangents, vertCursor * 4);
+      uv0.set(hair.uv0, vertCursor * 2);
+      outlineOct.set(hair.outlineOct, vertCursor * 2);
+      outlineParams.set(hair.outlineParams, vertCursor * 2);
+      materialSlots.set(hair.materialSlots, vertCursor);
       for (let i = 0; i < hairIndexCount; i++) {
-        indices[bodyIndexCount + i] = hair.indices[i] + bodyRvCount;
+        indices[idxCursor + i] = hair.indices[i] + vertCursor;
       }
+      vertCursor += hairVertCount;
+      idxCursor += hairIndexCount;
+    }
+
+    if (clothing && clothPos && clothNorm) {
+      positions.set(clothPos, vertCursor * 3);
+      normals.set(clothNorm, vertCursor * 3);
+      tangents.set(clothing.tangents, vertCursor * 4);
+      uv0.set(clothing.uv0, vertCursor * 2);
+      outlineOct.set(clothing.outlineOct, vertCursor * 2);
+      outlineParams.set(clothing.outlineParams, vertCursor * 2);
+      materialSlots.set(clothing.materialSlots, vertCursor);
+      for (let i = 0; i < clothIndexCount; i++) {
+        indices[idxCursor + i] = clothing.indices[i] + vertCursor;
+      }
+    }
+
+    if (recipe.clothing.repackUvAtlas) {
+      const bodyUvView = uv0.subarray(0, bodyRvCount * 2);
+      const hairUvView = hair ? uv0.subarray(bodyRvCount * 2, (bodyRvCount + hairVertCount) * 2) : null;
+      const clothUvView = clothing
+        ? uv0.subarray((bodyRvCount + hairVertCount) * 2, rvCount * 2)
+        : null;
+      this.applySkylineAtlasIfEnabled(true, bodyUvView, hairUvView, clothUvView);
     }
 
     this.frameId += 1;
@@ -798,14 +1033,30 @@ export class CharacterStack {
     });
   }
 
-  private mergeBodyAndHairForExport(
+  private mergeLayersForExport(
     bodyAttrs: ReturnType<typeof computeRenderGeometryAttributes>,
+    bakedMesh: QuadMesh,
     topo: BakedTopologyCache,
     hair: HairGeometryOutput | null,
+    clothing: ClothingGeometryOutput | null,
+    recipe: CharacterRecipe,
   ) {
+    const cull = cullOccludedBodyFaces(
+      bakedMesh,
+      topo.indices,
+      topo.triangleMaterials,
+      clothing ? clothing.coveredBodyFaces : [],
+      recipe.clothing.occlusionMode,
+    );
     const bodyRvCount = topo.table.renderVertCount;
-    const bodyIdxCount = topo.indices.length;
-    if (!hair) {
+    const bodyIdxCount = cull.filteredIndices.length;
+    const bodyTris = Math.floor(bodyIdxCount / 3);
+    const hairVertCount = hair ? hair.vertCount : 0;
+    const hairIdxCount = hair ? hair.indexCount : 0;
+    const clothVertCount = clothing ? clothing.vertCount : 0;
+    const clothIdxCount = clothing ? clothing.indexCount : 0;
+
+    if (!hair && !clothing && cull.culledFaceCount === 0) {
       return {
         positions: bodyAttrs.positions,
         normals: bodyAttrs.normals,
@@ -821,51 +1072,80 @@ export class CharacterStack {
       };
     }
 
-    const totalRv = bodyRvCount + hair.vertCount;
-    const totalIdx = bodyIdxCount + hair.indexCount;
+    const totalRv = bodyRvCount + hairVertCount + clothVertCount;
+    const totalIdx = bodyIdxCount + hairIdxCount + clothIdxCount;
+    const totalTris =
+      bodyTris +
+      (hair ? hair.triangleMaterials.length : 0) +
+      (clothing ? clothing.triangleMaterials.length : 0);
+
     const positions = new Float32Array(totalRv * 3);
-    positions.set(bodyAttrs.positions, 0);
-    positions.set(hair.positions, bodyRvCount * 3);
-
     const normals = new Float32Array(totalRv * 3);
-    normals.set(bodyAttrs.normals, 0);
-    normals.set(hair.normals, bodyRvCount * 3);
-
     const tangents = new Float32Array(totalRv * 4);
-    tangents.set(bodyAttrs.tangents, 0);
-    tangents.set(hair.tangents, bodyRvCount * 4);
-
     const uv0 = new Float32Array(totalRv * 2);
-    uv0.set(bodyAttrs.uv0, 0);
-    uv0.set(hair.uv0, bodyRvCount * 2);
-
     const outlineOct = new Float32Array(totalRv * 2);
-    outlineOct.set(bodyAttrs.outlineOct, 0);
-    outlineOct.set(hair.outlineOct, bodyRvCount * 2);
-
     const outlineParams = new Float32Array(totalRv * 2);
-    outlineParams.set(bodyAttrs.outlineParams, 0);
-    outlineParams.set(hair.outlineParams, bodyRvCount * 2);
-
     const indices = new Uint32Array(totalIdx);
-    indices.set(topo.indices, 0);
-    for (let i = 0; i < hair.indexCount; i++) {
-      indices[bodyIdxCount + i] = hair.indices[i] + bodyRvCount;
+    const boneIndices = new Uint16Array(totalRv * 4);
+    const boneWeights = new Float32Array(totalRv * 4);
+    const triangleMaterials = new Uint8Array(totalTris);
+
+    positions.set(bodyAttrs.positions, 0);
+    normals.set(bodyAttrs.normals, 0);
+    tangents.set(bodyAttrs.tangents, 0);
+    uv0.set(bodyAttrs.uv0, 0);
+    outlineOct.set(bodyAttrs.outlineOct, 0);
+    outlineParams.set(bodyAttrs.outlineParams, 0);
+    indices.set(cull.filteredIndices, 0);
+    boneIndices.set(topo.renderBoneIndices, 0);
+    boneWeights.set(topo.renderBoneWeights, 0);
+    triangleMaterials.set(cull.filteredTriMaterials, 0);
+
+    let vCur = bodyRvCount;
+    let iCur = bodyIdxCount;
+    let tCur = bodyTris;
+
+    if (hair) {
+      positions.set(hair.positions, vCur * 3);
+      normals.set(hair.normals, vCur * 3);
+      tangents.set(hair.tangents, vCur * 4);
+      uv0.set(hair.uv0, vCur * 2);
+      outlineOct.set(hair.outlineOct, vCur * 2);
+      outlineParams.set(hair.outlineParams, vCur * 2);
+      boneIndices.set(hair.boneIndices, vCur * 4);
+      boneWeights.set(hair.boneWeights, vCur * 4);
+      triangleMaterials.set(hair.triangleMaterials, tCur);
+      for (let i = 0; i < hairIdxCount; i++) {
+        indices[iCur + i] = hair.indices[i] + vCur;
+      }
+      vCur += hairVertCount;
+      iCur += hairIdxCount;
+      tCur += hair.triangleMaterials.length;
     }
 
-    const boneIndices = new Uint16Array(totalRv * 4);
-    boneIndices.set(topo.renderBoneIndices, 0);
-    boneIndices.set(hair.boneIndices, bodyRvCount * 4);
+    if (clothing) {
+      positions.set(clothing.positions, vCur * 3);
+      normals.set(clothing.normals, vCur * 3);
+      tangents.set(clothing.tangents, vCur * 4);
+      uv0.set(clothing.uv0, vCur * 2);
+      outlineOct.set(clothing.outlineOct, vCur * 2);
+      outlineParams.set(clothing.outlineParams, vCur * 2);
+      boneIndices.set(clothing.boneIndices, vCur * 4);
+      boneWeights.set(clothing.boneWeights, vCur * 4);
+      triangleMaterials.set(clothing.triangleMaterials, tCur);
+      for (let i = 0; i < clothIdxCount; i++) {
+        indices[iCur + i] = clothing.indices[i] + vCur;
+      }
+    }
 
-    const boneWeights = new Float32Array(totalRv * 4);
-    boneWeights.set(topo.renderBoneWeights, 0);
-    boneWeights.set(hair.boneWeights, bodyRvCount * 4);
-
-    const bodyTris = Math.floor(bodyIdxCount / 3);
-    const hairTris = Math.floor(hair.indexCount / 3);
-    const triangleMaterials = new Uint8Array(bodyTris + hairTris);
-    triangleMaterials.set(topo.triangleMaterials, 0);
-    triangleMaterials.set(hair.triangleMaterials, bodyTris);
+    if (recipe.clothing.repackUvAtlas) {
+      const bodyUvView = uv0.subarray(0, bodyRvCount * 2);
+      const hairUvView = hair ? uv0.subarray(bodyRvCount * 2, (bodyRvCount + hairVertCount) * 2) : null;
+      const clothUvView = clothing
+        ? uv0.subarray((bodyRvCount + hairVertCount) * 2, totalRv * 2)
+        : null;
+      this.applySkylineAtlasIfEnabled(true, bodyUvView, hairUvView, clothUvView);
+    }
 
     return {
       positions,
@@ -878,7 +1158,7 @@ export class CharacterStack {
       boneIndices,
       boneWeights,
       triangleMaterials,
-      extraVerts: hair.vertCount,
+      extraVerts: hairVertCount + clothVertCount,
     };
   }
 
@@ -895,6 +1175,7 @@ export class CharacterStack {
 
     const { rest: baked, topo } = this.ensureBakedState(recipe);
     const hair = this.ensureHair(recipe, baked, false, false);
+    const clothing = this.ensureClothing(recipe, baked, false, false);
 
     // GltfPacker applies recipe.export.flipOutlineV directly, so compute unflipped tangent-space oct normals here.
     const bodyAttrs = computeRenderGeometryAttributes(
@@ -905,7 +1186,7 @@ export class CharacterStack {
       recipe.materials.faceNormalTransfer,
     );
 
-    const merged = this.mergeBodyAndHairForExport(bodyAttrs, topo, hair);
+    const merged = this.mergeLayersForExport(bodyAttrs, baked.mesh, topo, hair, clothing, recipe);
     const splitMorphs = this.buildSplitMorphs(baked, topo, merged.extraVerts);
 
     const controlRigMeta = recipe.export.embedControlRigMeta
@@ -956,6 +1237,7 @@ export class CharacterStack {
 
     const { rest: baked, topo } = this.ensureBakedState(recipe, true);
     const hair = this.ensureHair(recipe, baked, true, false);
+    const clothing = this.ensureClothing(recipe, baked, true, false);
 
     const bodyAttrs = computeRenderGeometryAttributes(
       baked.mesh,
@@ -965,7 +1247,7 @@ export class CharacterStack {
       recipe.materials.faceNormalTransfer,
     );
 
-    const merged = this.mergeBodyAndHairForExport(bodyAttrs, topo, hair);
+    const merged = this.mergeLayersForExport(bodyAttrs, baked.mesh, topo, hair, clothing, recipe);
     const splitMorphs = this.buildSplitMorphs(baked, topo, merged.extraVerts);
 
     const controlRigMeta = recipe.export.embedControlRigMeta
@@ -1002,6 +1284,10 @@ export class CharacterStack {
       },
       controlRigMeta,
       eyeLookAtOffset,
+      clothingColors: {
+        topColor: recipe.clothing.topColor,
+        bottomColor: recipe.clothing.bottomColor,
+      },
       vrmMeta,
     });
   }

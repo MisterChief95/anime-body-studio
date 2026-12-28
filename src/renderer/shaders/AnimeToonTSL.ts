@@ -34,6 +34,7 @@ export type ShadingMode = 'toon' | 'wireframe' | 'outlineNormals' | 'uvChecker';
 
 export type AnimeToonMaterial = MeshBasicNodeMaterial & {
   setPalette: (palette: MaterialPalette) => void;
+  setClothingColors: (topHex: string, bottomHex: string) => void;
   setShadingMode: (mode: ShadingMode) => void;
   setFlipOutlineV: (flip: boolean) => void;
   setLightDirection: (x: number, y: number, z: number) => void;
@@ -93,6 +94,8 @@ export function createAnimeToonMaterial(palette: MaterialPalette): AnimeToonMate
   const uSkinShadow = uniform(new Color(palette.skinShadow));
   const uEyeColor = uniform(new Color(palette.eyeColor));
   const uHairColor = uniform(new Color(palette.hairColor));
+  const uClothingTopColor = uniform(new Color('#F2F4F8'));
+  const uClothingBottomColor = uniform(new Color('#2F3B5C'));
   const uRimColor = uniform(new Color(palette.rimColor));
   const uShadeShift = uniform(palette.shadeShift);
   const uShadeToony = uniform(palette.shadeToony);
@@ -106,16 +109,30 @@ export function createAnimeToonMaterial(palette: MaterialPalette): AnimeToonMate
     const L = normalize(uLightDir);
     const ndotl = dot(N, L);
 
-    // Per-vertex material slot selection (0=Face, 1=Eyes, 2=Body, 3=Hair, 4=Clothing)
+    // Per-vertex material slot selection (0=Face, 1=Eyes, 2=Body, 3=Hair, 4=Clothing, 5=ClothingSecondary)
     const slot = attribute('matSlot', 'float');
     const isEye = clamp(float(1.0).sub(abs(slot.sub(1.0))), 0.0, 1.0);
     const isHair = clamp(float(1.0).sub(abs(slot.sub(3.0))), 0.0, 1.0);
+    const isClothTop = clamp(float(1.0).sub(abs(slot.sub(4.0))), 0.0, 1.0);
+    const isClothBottom = clamp(float(1.0).sub(abs(slot.sub(5.0))), 0.0, 1.0);
 
-    const baseCol = mix(mix(uSkinBase, uEyeColor, isEye), uHairColor, isHair);
+    const baseCol = mix(
+      mix(
+        mix(mix(uSkinBase, uEyeColor, isEye), uHairColor, isHair),
+        uClothingTopColor,
+        isClothTop,
+      ),
+      uClothingBottomColor,
+      isClothBottom,
+    );
     const shadowCol = mix(
-      mix(uSkinShadow, uEyeColor.mul(0.72), isEye),
-      uHairColor.mul(0.7),
-      isHair,
+      mix(
+        mix(mix(uSkinShadow, uEyeColor.mul(0.72), isEye), uHairColor.mul(0.7), isHair),
+        uClothingTopColor.mul(0.78),
+        isClothTop,
+      ),
+      uClothingBottomColor.mul(0.75),
+      isClothBottom,
     );
 
     // Parameterized anime cel shadow terminator (driven by shadeShift & shadeToony)
@@ -188,6 +205,10 @@ export function createAnimeToonMaterial(palette: MaterialPalette): AnimeToonMate
     uShadeShift.value = next.shadeShift;
     uShadeToony.value = next.shadeToony;
     uRimIntensity.value = next.rimIntensity;
+  };
+  controller.setClothingColors = (topHex: string, bottomHex: string) => {
+    uClothingTopColor.value.set(topHex);
+    uClothingBottomColor.value.set(bottomHex);
   };
   controller.setShadingMode = (mode: ShadingMode) => {
     const nextWireframe = mode === 'wireframe';

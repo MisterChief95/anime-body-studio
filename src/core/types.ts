@@ -44,6 +44,7 @@ export const MaterialSlot = {
   Body: 2,
   Hair: 3,
   Clothing: 4,
+  ClothingSecondary: 5,
 } as const;
 export type MaterialSlot = (typeof MaterialSlot)[keyof typeof MaterialSlot];
 
@@ -290,6 +291,52 @@ export interface HairParams {
   mirrorSymmetry: boolean; // default true
 }
 
+export const OUTFIT_PRESETS = [
+  'none',
+  'school_uniform',
+  'casual_tee_pants',
+  'athletic',
+] as const;
+export type OutfitPresetId = (typeof OUTFIT_PRESETS)[number];
+
+export const TOP_STYLES = [
+  'none',
+  'shirt',
+  'long_sleeve',
+  'cropped_top',
+] as const;
+export type TopStyle = (typeof TOP_STYLES)[number];
+
+export const BOTTOM_STYLES = [
+  'none',
+  'pleated_skirt',
+  'flare_skirt',
+  'pants',
+] as const;
+export type BottomStyle = (typeof BOTTOM_STYLES)[number];
+
+export const SOCK_STYLES = ['none', 'ankle_socks', 'knee_socks'] as const;
+export type SockStyle = (typeof SOCK_STYLES)[number];
+
+export const OCCLUSION_MODES = ['modular_body', 'baked_outfit'] as const;
+export type OcclusionMode = (typeof OCCLUSION_MODES)[number];
+
+export interface ClothingParams {
+  outfitPreset: OutfitPresetId;
+  top: TopStyle;
+  bottom: BottomStyle;
+  socks: SockStyle;
+  occlusionMode: OcclusionMode;
+  repackUvAtlas: boolean;
+  skirtLength: number;   // [0.20..0.85] m, default 0.36
+  skirtFlare: number;    // [0.05..0.55] m, default 0.16
+  pleatCount: number;    // integer [0..28], default 16
+  pleatDepth: number;    // [0..0.03] m, default 0.014
+  fabricOffset: number;  // [0.003..0.020] m, default 0.006
+  topColor: string;      // hex, default '#F2F4F8'
+  bottomColor: string;   // hex, default '#2F3B5C'
+}
+
 export interface MaterialPalette {
   skinBase: string;
   skinShadow: string;
@@ -370,6 +417,7 @@ export interface CharacterRecipe {
   anatomy: AnatomyParams;
   face: FaceParams;
   hair: HairParams;
+  clothing: ClothingParams;
   symmetry: SymmetrySettings;
   sculpt: SculptParams;
   subdivLevel: 0 | 1 | 2;

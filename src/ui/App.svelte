@@ -1,10 +1,16 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import {
+    BOTTOM_STYLES,
     HAIR_PRESETS,
     HAIR_PROFILES,
     HAIR_TIP_MODES,
+    OCCLUSION_MODES,
+    OUTFIT_PRESETS,
+    SOCK_STYLES,
+    TOP_STYLES,
     type AnatomyParams,
+    type BottomStyle,
     type CharacterRecipe,
     type ExpressionPreviewName,
     type FaceShapeParams,
@@ -12,13 +18,18 @@
     type HairProfileType,
     type HairTipMode,
     type MaterialPalette,
+    type OcclusionMode,
+    type OutfitPresetId,
     type OutlinePackingMode,
     type ProportionParams,
     type SkinningMode,
+    type SockStyle,
     type SymmetrySettings,
+    type TopStyle,
   } from '../core/types.ts';
   import {
     ANATOMY_BOUNDS,
+    CLOTHING_BOUNDS,
     EXPRESSION_PREVIEW_PRESETS,
     EYE_GAZE_BOUNDS,
     EYE_PIVOT_BOUNDS,
@@ -27,6 +38,7 @@
     MATERIAL_RAMP_BOUNDS,
     PROPORTION_BOUNDS,
     RecipeHistory,
+    applyOutfitPresetToClothing,
     cloneRecipe,
     createDefaultPoseIkState,
     createDefaultRecipe,
@@ -46,7 +58,16 @@
   type SymmetryLayer = keyof SymmetrySettings;
   type FaceShapeKey = keyof FaceShapeParams;
   type HairSliderKey = 'length' | 'volume' | 'bangsLength' | 'strandWidth' | 'strandCount' | 'scalpOffset';
+  type ClothingSliderKey = 'skirtLength' | 'skirtFlare' | 'pleatCount' | 'pleatDepth' | 'fabricOffset';
   type RampKey = 'shadeShift' | 'shadeToony' | 'rimIntensity' | 'faceNormalTransfer';
+
+  const CLOTHING_SLIDERS: Array<{ key: ClothingSliderKey; label: string; min: number; max: number; step: number }> = [
+    { key: 'skirtLength', label: 'Skirt Length', min: CLOTHING_BOUNDS.skirtLength.min, max: CLOTHING_BOUNDS.skirtLength.max, step: 0.01 },
+    { key: 'skirtFlare', label: 'Skirt Flare', min: CLOTHING_BOUNDS.skirtFlare.min, max: CLOTHING_BOUNDS.skirtFlare.max, step: 0.01 },
+    { key: 'pleatCount', label: 'Pleat Count', min: CLOTHING_BOUNDS.pleatCount.min, max: CLOTHING_BOUNDS.pleatCount.max, step: 1 },
+    { key: 'pleatDepth', label: 'Pleat Depth', min: CLOTHING_BOUNDS.pleatDepth.min, max: CLOTHING_BOUNDS.pleatDepth.max, step: 0.001 },
+    { key: 'fabricOffset', label: 'Fabric Offset', min: CLOTHING_BOUNDS.fabricOffset.min, max: CLOTHING_BOUNDS.fabricOffset.max, step: 0.001 },
+  ];
   type ColorKey = 'skinBase' | 'skinShadow' | 'outlineColor' | 'eyeColor' | 'rimColor' | 'hairColor' | 'lipColor' | 'browColor';
   type PoseClip = CharacterRecipe['pose']['clipName'];
 
@@ -162,6 +183,7 @@
     }
     recipe = history.getCurrent();
     viewport?.setPalette(recipe.materials);
+    viewport?.setClothingColors(recipe.clothing.topColor, recipe.clothing.bottomColor);
     workerClient?.update(recipe);
   }
 
@@ -171,6 +193,7 @@
     historyTick++;
     recipe = prev;
     viewport?.setPalette(recipe.materials);
+    viewport?.setClothingColors(recipe.clothing.topColor, recipe.clothing.bottomColor);
     workerClient?.update(recipe);
   }
 
@@ -180,6 +203,7 @@
     historyTick++;
     recipe = next;
     viewport?.setPalette(recipe.materials);
+    viewport?.setClothingColors(recipe.clothing.topColor, recipe.clothing.bottomColor);
     workerClient?.update(recipe);
   }
 
@@ -408,6 +432,50 @@
     if (!next.pose.ik) next.pose.ik = createDefaultPoseIkState();
     next.pose.ik.eyeAimEnabled = checked;
     applyRecipeCommand('Toggle Eye Aim', next);
+  }
+
+  function handleOutfitPresetChange(preset: OutfitPresetId): void {
+    const next = cloneRecipe(recipe);
+    next.clothing = applyOutfitPresetToClothing(preset, next.clothing);
+    applyRecipeCommand(`Outfit Preset (${preset})`, next);
+  }
+
+  function handleClothingSelect<K extends 'top' | 'bottom' | 'socks' | 'occlusionMode'>(
+    key: K,
+    value: CharacterRecipe['clothing'][K],
+  ): void {
+    const next = cloneRecipe(recipe);
+    next.clothing[key] = value;
+    applyRecipeCommand(`Clothing ${key}`, next);
+  }
+
+  function handleClothingRepackToggle(checked: boolean): void {
+    const next = cloneRecipe(recipe);
+    next.clothing.repackUvAtlas = checked;
+    applyRecipeCommand('Toggle UV Atlas Repack', next);
+  }
+
+  function handleClothingSliderInput(key: ClothingSliderKey, label: string, value: number): void {
+    const next = cloneRecipe(recipe);
+    next.clothing[key] = key === 'pleatCount' ? Math.round(value) : value;
+    if (dragGuard.isDragging()) {
+      dragGuard.moveDrag(next);
+      recipe = history.getCurrent();
+      workerClient?.update(recipe);
+    } else {
+      applyRecipeCommand(`Adjust ${label}`, next);
+    }
+  }
+
+  function handleClothingColorInput(key: 'topColor' | 'bottomColor', hex: string): void {
+    recipe.clothing[key] = hex;
+    viewport?.setClothingColors(recipe.clothing.topColor, recipe.clothing.bottomColor);
+  }
+
+  function handleClothingColorCommit(key: 'topColor' | 'bottomColor', hex: string): void {
+    const next = cloneRecipe(history.getCurrent());
+    next.clothing[key] = hex;
+    applyRecipeCommand(`Clothing ${key}`, next);
   }
 
   function handleRampInput(key: RampKey, label: string, value: number): void {
@@ -1100,6 +1168,143 @@
               onpointerdown={() => handleSliderPointerDown(item.label)}
               oninput={(e) =>
                 handleHairSliderInput(
+                  item.key,
+                  item.label,
+                  Number((e.currentTarget as HTMLInputElement).value),
+                )}
+              onpointerup={handleSliderPointerUp}
+              onpointercancel={handleSliderPointerCancel}
+              onchange={handleSliderPointerUp}
+            />
+          </div>
+        {/each}
+      </section>
+
+      <section class="section">
+        <div class="section-header">
+          <span>Clothing</span>
+        </div>
+
+        <div class="control-row">
+          <span>Outfit</span>
+          <select
+            value={recipe.clothing.outfitPreset}
+            onchange={(e) =>
+              handleOutfitPresetChange(
+                (e.currentTarget as HTMLSelectElement).value as OutfitPresetId,
+              )}
+          >
+            {#each OUTFIT_PRESETS as preset (preset)}
+              <option value={preset}>{preset}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="control-row">
+          <span>Top</span>
+          <select
+            value={recipe.clothing.top}
+            onchange={(e) =>
+              handleClothingSelect('top', (e.currentTarget as HTMLSelectElement).value as TopStyle)}
+          >
+            {#each TOP_STYLES as st (st)}
+              <option value={st}>{st}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="control-row">
+          <span>Bottom</span>
+          <select
+            value={recipe.clothing.bottom}
+            onchange={(e) =>
+              handleClothingSelect('bottom', (e.currentTarget as HTMLSelectElement).value as BottomStyle)}
+          >
+            {#each BOTTOM_STYLES as st (st)}
+              <option value={st}>{st}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="control-row">
+          <span>Socks</span>
+          <select
+            value={recipe.clothing.socks}
+            onchange={(e) =>
+              handleClothingSelect('socks', (e.currentTarget as HTMLSelectElement).value as SockStyle)}
+          >
+            {#each SOCK_STYLES as st (st)}
+              <option value={st}>{st}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="control-row">
+          <span>Occlusion</span>
+          <div class="segmented" style="width: 170px">
+            {#each OCCLUSION_MODES as mode (mode)}
+              <button
+                class={['seg-btn', recipe.clothing.occlusionMode === mode && 'active']}
+                onclick={() => handleClothingSelect('occlusionMode', mode as OcclusionMode)}
+              >
+                {mode === 'modular_body' ? 'Modular' : 'Baked'}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <div class="control-row">
+          <label class="toggle-label">
+            <input
+              type="checkbox"
+              checked={recipe.clothing.repackUvAtlas}
+              onchange={(e) =>
+                handleClothingRepackToggle((e.currentTarget as HTMLInputElement).checked)}
+            />
+            <span>Repack UV Atlas (Skyline)</span>
+          </label>
+        </div>
+
+        <div class="color-grid">
+          <label class="color-item">
+            <span>Top Color</span>
+            <input
+              type="color"
+              value={recipe.clothing.topColor}
+              oninput={(e) => handleClothingColorInput('topColor', (e.currentTarget as HTMLInputElement).value)}
+              onchange={(e) => handleClothingColorCommit('topColor', (e.currentTarget as HTMLInputElement).value)}
+            />
+          </label>
+          <label class="color-item">
+            <span>Bottom Color</span>
+            <input
+              type="color"
+              value={recipe.clothing.bottomColor}
+              oninput={(e) => handleClothingColorInput('bottomColor', (e.currentTarget as HTMLInputElement).value)}
+              onchange={(e) => handleClothingColorCommit('bottomColor', (e.currentTarget as HTMLInputElement).value)}
+            />
+          </label>
+        </div>
+
+        {#each CLOTHING_SLIDERS as item (item.key)}
+          <div class="slider-row">
+            <div class="slider-label-row">
+              <span>{item.label}</span>
+              <span class="slider-value">
+                {item.key === 'pleatCount'
+                  ? recipe.clothing.pleatCount
+                  : `${(recipe.clothing[item.key] * 1000).toFixed(0)} mm`}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={item.min}
+              max={item.max}
+              step={item.step}
+              value={recipe.clothing[item.key]}
+              onpointerdown={() => handleSliderPointerDown(item.label)}
+              oninput={(e) =>
+                handleClothingSliderInput(
                   item.key,
                   item.label,
                   Number((e.currentTarget as HTMLInputElement).value),

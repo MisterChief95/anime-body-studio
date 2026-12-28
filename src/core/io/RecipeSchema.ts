@@ -1,10 +1,17 @@
 import {
+  BOTTOM_STYLES,
   HAIR_PRESETS,
   HAIR_PROFILES,
   HAIR_TIP_MODES,
+  OCCLUSION_MODES,
+  OUTFIT_PRESETS,
+  SOCK_STYLES,
   STANDARD_EXPRESSION_NAMES,
+  TOP_STYLES,
   type AnatomyParams,
+  type BottomStyle,
   type CharacterRecipe,
+  type ClothingParams,
   type ExportSettings,
   type ExpressionPreviewName,
   type EyeGazeParams,
@@ -15,12 +22,16 @@ import {
   type HairProfileType,
   type HairTipMode,
   type MaterialPalette,
+  type OcclusionMode,
+  type OutfitPresetId,
   type PoseIkState,
   type PosePreviewState,
   type ProportionParams,
   type SculptParams,
+  type SockStyle,
   type SparseSculptDelta,
   type SymmetrySettings,
+  type TopStyle,
   type Vec3Tuple,
 } from '../types.ts';
 
@@ -120,6 +131,76 @@ export function createDefaultPoseIkState(): PoseIkState {
     eyeAimEnabled: false,
     eyeAimTarget: [0, 1.65, 1.0],
   };
+}
+
+export const CLOTHING_BOUNDS = {
+  skirtLength: { min: 0.20, max: 0.85 },
+  skirtFlare: { min: 0.05, max: 0.55 },
+  pleatCount: { min: 0, max: 28 },
+  pleatDepth: { min: 0.0, max: 0.03 },
+  fabricOffset: { min: 0.003, max: 0.020 },
+} as const;
+
+export function createDefaultClothingParams(): ClothingParams {
+  return {
+    outfitPreset: 'none',
+    top: 'none',
+    bottom: 'none',
+    socks: 'none',
+    occlusionMode: 'modular_body',
+    repackUvAtlas: false,
+    skirtLength: 0.36,
+    skirtFlare: 0.16,
+    pleatCount: 16,
+    pleatDepth: 0.014,
+    fabricOffset: 0.006,
+    topColor: '#F2F4F8',
+    bottomColor: '#2F3B5C',
+  };
+}
+
+export function applyOutfitPresetToClothing(
+  preset: OutfitPresetId,
+  current: ClothingParams,
+): ClothingParams {
+  const base: ClothingParams = { ...current, outfitPreset: preset };
+  switch (preset) {
+    case 'school_uniform':
+      return {
+        ...base,
+        top: 'shirt',
+        bottom: 'pleated_skirt',
+        socks: 'knee_socks',
+        topColor: '#F2F4F8',
+        bottomColor: '#2F3B5C',
+      };
+    case 'casual_tee_pants':
+      return {
+        ...base,
+        top: 'shirt',
+        bottom: 'pants',
+        socks: 'ankle_socks',
+        topColor: '#EAE6F2',
+        bottomColor: '#3C4A63',
+      };
+    case 'athletic':
+      return {
+        ...base,
+        top: 'cropped_top',
+        bottom: 'flare_skirt',
+        socks: 'ankle_socks',
+        topColor: '#E85A71',
+        bottomColor: '#272C3D',
+      };
+    case 'none':
+    default:
+      return {
+        ...base,
+        top: 'none',
+        bottom: 'none',
+        socks: 'none',
+      };
+  }
 }
 
 export function createDefaultHairParams(): HairParams {
@@ -294,6 +375,7 @@ export function createDefaultRecipe(archetypeMeta: RecipeArchetypeMeta): Charact
     anatomy: createDefaultAnatomyParams(),
     face: createDefaultFaceParams(eyePivotOffset),
     hair: createDefaultHairParams(),
+    clothing: createDefaultClothingParams(),
     symmetry: createDefaultSymmetrySettings(),
     sculpt: createDefaultSculptParams(),
     subdivLevel: 0,
@@ -383,6 +465,21 @@ export function cloneRecipe(recipe: CharacterRecipe): CharacterRecipe {
       strandCount: recipe.hair.strandCount,
       scalpOffset: recipe.hair.scalpOffset,
       mirrorSymmetry: recipe.hair.mirrorSymmetry,
+    },
+    clothing: {
+      outfitPreset: recipe.clothing.outfitPreset,
+      top: recipe.clothing.top,
+      bottom: recipe.clothing.bottom,
+      socks: recipe.clothing.socks,
+      occlusionMode: recipe.clothing.occlusionMode,
+      repackUvAtlas: recipe.clothing.repackUvAtlas,
+      skirtLength: recipe.clothing.skirtLength,
+      skirtFlare: recipe.clothing.skirtFlare,
+      pleatCount: recipe.clothing.pleatCount,
+      pleatDepth: recipe.clothing.pleatDepth,
+      fabricOffset: recipe.clothing.fabricOffset,
+      topColor: recipe.clothing.topColor,
+      bottomColor: recipe.clothing.bottomColor,
     },
     symmetry: {
       body: recipe.symmetry.body,
@@ -722,6 +819,92 @@ export function validateRecipe(value: unknown): CharacterRecipe {
     };
   }
 
+  // Backward-compatible clothing section (defaults to preset: 'none' if omitted)
+  let clothing: ClothingParams;
+  if (value.clothing === undefined) {
+    clothing = createDefaultClothingParams();
+  } else {
+    if (!isRecord(value.clothing)) {
+      throw new Error('Invalid recipe field "clothing": expected object');
+    }
+    const dc = createDefaultClothingParams();
+    const outfitPreset = value.clothing.outfitPreset ?? dc.outfitPreset;
+    if (typeof outfitPreset !== 'string' || !OUTFIT_PRESETS.includes(outfitPreset as OutfitPresetId)) {
+      throw new Error(`Invalid recipe field "clothing.outfitPreset": got ${String(outfitPreset)}`);
+    }
+    const top = value.clothing.top ?? dc.top;
+    if (typeof top !== 'string' || !TOP_STYLES.includes(top as TopStyle)) {
+      throw new Error(`Invalid recipe field "clothing.top": got ${String(top)}`);
+    }
+    const bottom = value.clothing.bottom ?? dc.bottom;
+    if (typeof bottom !== 'string' || !BOTTOM_STYLES.includes(bottom as BottomStyle)) {
+      throw new Error(`Invalid recipe field "clothing.bottom": got ${String(bottom)}`);
+    }
+    const socks = value.clothing.socks ?? dc.socks;
+    if (typeof socks !== 'string' || !SOCK_STYLES.includes(socks as SockStyle)) {
+      throw new Error(`Invalid recipe field "clothing.socks": got ${String(socks)}`);
+    }
+    const occlusionMode = value.clothing.occlusionMode ?? dc.occlusionMode;
+    if (typeof occlusionMode !== 'string' || !OCCLUSION_MODES.includes(occlusionMode as OcclusionMode)) {
+      throw new Error(`Invalid recipe field "clothing.occlusionMode": got ${String(occlusionMode)}`);
+    }
+    const pleatRaw = value.clothing.pleatCount ?? dc.pleatCount;
+    if (
+      typeof pleatRaw !== 'number' ||
+      !Number.isInteger(pleatRaw) ||
+      pleatRaw < CLOTHING_BOUNDS.pleatCount.min ||
+      pleatRaw > CLOTHING_BOUNDS.pleatCount.max
+    ) {
+      throw new Error(
+        `Invalid recipe field "clothing.pleatCount": expected integer in [${CLOTHING_BOUNDS.pleatCount.min}, ${CLOTHING_BOUNDS.pleatCount.max}], got ${String(pleatRaw)}`,
+      );
+    }
+    clothing = {
+      outfitPreset: outfitPreset as OutfitPresetId,
+      top: top as TopStyle,
+      bottom: bottom as BottomStyle,
+      socks: socks as SockStyle,
+      occlusionMode: occlusionMode as OcclusionMode,
+      repackUvAtlas:
+        value.clothing.repackUvAtlas === undefined
+          ? dc.repackUvAtlas
+          : assertBoolean(value.clothing.repackUvAtlas, 'clothing.repackUvAtlas'),
+      skirtLength: assertBoundedNumber(
+        value.clothing.skirtLength ?? dc.skirtLength,
+        'clothing.skirtLength',
+        CLOTHING_BOUNDS.skirtLength.min,
+        CLOTHING_BOUNDS.skirtLength.max,
+      ),
+      skirtFlare: assertBoundedNumber(
+        value.clothing.skirtFlare ?? dc.skirtFlare,
+        'clothing.skirtFlare',
+        CLOTHING_BOUNDS.skirtFlare.min,
+        CLOTHING_BOUNDS.skirtFlare.max,
+      ),
+      pleatCount: pleatRaw,
+      pleatDepth: assertBoundedNumber(
+        value.clothing.pleatDepth ?? dc.pleatDepth,
+        'clothing.pleatDepth',
+        CLOTHING_BOUNDS.pleatDepth.min,
+        CLOTHING_BOUNDS.pleatDepth.max,
+      ),
+      fabricOffset: assertBoundedNumber(
+        value.clothing.fabricOffset ?? dc.fabricOffset,
+        'clothing.fabricOffset',
+        CLOTHING_BOUNDS.fabricOffset.min,
+        CLOTHING_BOUNDS.fabricOffset.max,
+      ),
+      topColor:
+        value.clothing.topColor === undefined
+          ? dc.topColor
+          : assertHexColor(value.clothing.topColor, 'clothing.topColor'),
+      bottomColor:
+        value.clothing.bottomColor === undefined
+          ? dc.bottomColor
+          : assertHexColor(value.clothing.bottomColor, 'clothing.bottomColor'),
+    };
+  }
+
   // Backward-compatible symmetry, sculpt, subdivLevel
   let symmetry: SymmetrySettings;
   if (value.symmetry === undefined) {
@@ -903,6 +1086,7 @@ export function validateRecipe(value: unknown): CharacterRecipe {
     anatomy,
     face,
     hair,
+    clothing,
     symmetry,
     sculpt,
     subdivLevel,
@@ -999,6 +1183,19 @@ export function recipesEqual(a: CharacterRecipe, b: CharacterRecipe): boolean {
     a.hair.strandCount === b.hair.strandCount &&
     a.hair.scalpOffset === b.hair.scalpOffset &&
     a.hair.mirrorSymmetry === b.hair.mirrorSymmetry &&
+    a.clothing.outfitPreset === b.clothing.outfitPreset &&
+    a.clothing.top === b.clothing.top &&
+    a.clothing.bottom === b.clothing.bottom &&
+    a.clothing.socks === b.clothing.socks &&
+    a.clothing.occlusionMode === b.clothing.occlusionMode &&
+    a.clothing.repackUvAtlas === b.clothing.repackUvAtlas &&
+    a.clothing.skirtLength === b.clothing.skirtLength &&
+    a.clothing.skirtFlare === b.clothing.skirtFlare &&
+    a.clothing.pleatCount === b.clothing.pleatCount &&
+    a.clothing.pleatDepth === b.clothing.pleatDepth &&
+    a.clothing.fabricOffset === b.clothing.fabricOffset &&
+    a.clothing.topColor === b.clothing.topColor &&
+    a.clothing.bottomColor === b.clothing.bottomColor &&
     a.materials.skinBase === b.materials.skinBase &&
     a.materials.skinShadow === b.materials.skinShadow &&
     a.materials.outlineColor === b.materials.outlineColor &&

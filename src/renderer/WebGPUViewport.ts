@@ -172,6 +172,10 @@ export class WebGPUViewport {
     this.outlineMaterial.setPalette(palette);
   }
 
+  setClothingColors(topHex: string, bottomHex: string): void {
+    this.toonMaterial.setClothingColors(topHex, bottomHex);
+  }
+
   setShadingMode(mode: ShadingMode): void {
     this.toonMaterial.setShadingMode(mode);
   }

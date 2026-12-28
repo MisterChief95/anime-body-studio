@@ -98,6 +98,8 @@ export interface VrmExportInput {
   eyeLookAtOffset?: Vec3Tuple;
   /** Optional world-space outline thickness in meters (default 0.002). */
   outlineWidthMeters?: number;
+  /** Optional clothing colors for MaterialSlot.Clothing and ClothingSecondary. */
+  clothingColors?: { topColor: string; bottomColor: string };
   vrmMeta?: VrmMetaInput;
 }
 
@@ -228,14 +230,18 @@ function buildMaterialGroups(
   triangleMaterials: Uint8Array | undefined,
   palette: MaterialPalette,
   outlineWidthMeters: number,
+  clothingColors?: { topColor: string; bottomColor: string },
 ): { materialDefs: Record<string, unknown>[]; primitiveGroups: GlbPrimitiveGroupInput[] } {
   const skinShade = parseHexToLinearRgba(palette.skinShadow).slice(0, 3) as [number, number, number];
+  const topHex = clothingColors?.topColor ?? '#F2F4F8';
+  const bottomHex = clothingColors?.bottomColor ?? '#2F3B5C';
   const slotDefs: Array<{ slot: number; name: string; baseHex: string; shade: [number, number, number]; isEye?: boolean }> = [
     { slot: MaterialSlot.Face, name: 'AnimeFace', baseHex: palette.skinBase, shade: skinShade },
     { slot: MaterialSlot.Eyes, name: 'AnimeEyes', baseHex: palette.eyeColor, shade: darkenHexColor(palette.eyeColor, 0.72), isEye: true },
     { slot: MaterialSlot.Body, name: 'AnimeBody', baseHex: palette.skinBase, shade: skinShade },
     { slot: MaterialSlot.Hair, name: 'AnimeHair', baseHex: palette.hairColor, shade: darkenHexColor(palette.hairColor, 0.7) },
-    { slot: MaterialSlot.Clothing, name: 'AnimeClothing', baseHex: palette.skinBase, shade: skinShade },
+    { slot: MaterialSlot.Clothing, name: 'AnimeClothing', baseHex: topHex, shade: darkenHexColor(topHex, 0.78) },
+    { slot: MaterialSlot.ClothingSecondary, name: 'AnimeClothingBottom', baseHex: bottomHex, shade: darkenHexColor(bottomHex, 0.75) },
   ];
 
   const triCount = Math.floor(indices.length / 3);
@@ -300,6 +306,7 @@ export function packVrm(input: VrmExportInput): ArrayBuffer {
     input.triangleMaterials,
     input.materials,
     outlineWidthMeters,
+    input.clothingColors,
   );
 
   // VRM 1.0 export omits embedded test animations and writes MToon multi-slot materials.
