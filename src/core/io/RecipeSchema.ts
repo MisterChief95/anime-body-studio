@@ -1,10 +1,15 @@
-import type {
-  CharacterRecipe,
-  ExportSettings,
-  MaterialPalette,
-  PosePreviewState,
-  ProportionParams,
-  Vec3Tuple,
+import {
+  STANDARD_EXPRESSION_NAMES,
+  type CharacterRecipe,
+  type ExportSettings,
+  type ExpressionPreviewName,
+  type EyeGazeParams,
+  type FaceParams,
+  type FaceShapeParams,
+  type MaterialPalette,
+  type PosePreviewState,
+  type ProportionParams,
+  type Vec3Tuple,
 } from '../types.ts';
 
 export const RECIPE_SCHEMA_VERSION = 2 as const;
@@ -17,12 +22,86 @@ export const PROPORTION_BOUNDS = {
   headScale: { min: 0.80, max: 1.30 },
 } as const;
 
+export const FACE_SHAPE_BOUNDS = {
+  jawWidth: { min: -1, max: 1 },
+  chinLength: { min: -1, max: 1 },
+  cheekFullness: { min: -1, max: 1 },
+  eyeSize: { min: -1, max: 1 },
+  eyeSpacing: { min: -1, max: 1 },
+  eyeHeight: { min: -1, max: 1 },
+  noseBridge: { min: -1, max: 1 },
+  mouthWidth: { min: -1, max: 1 },
+} as const;
+
+export const EYE_PIVOT_BOUNDS = {
+  min: -0.05,
+  max: 0.05,
+} as const;
+
+export const EYE_GAZE_BOUNDS = {
+  yaw: { min: -25, max: 25 },
+  pitch: { min: -20, max: 20 },
+} as const;
+
+export const MATERIAL_RAMP_BOUNDS = {
+  shadeShift: { min: -0.5, max: 0.5 },
+  shadeToony: { min: 0, max: 1 },
+  rimIntensity: { min: 0, max: 1 },
+  faceNormalTransfer: { min: 0, max: 1 },
+} as const;
+
+export const EXPRESSION_PREVIEW_PRESETS: readonly ExpressionPreviewName[] = [
+  'none',
+  'blink',
+  ...STANDARD_EXPRESSION_NAMES,
+];
+
 export const DEFAULT_ANIME_PALETTE: MaterialPalette = {
   skinBase: '#FFE6D8',
   skinShadow: '#E6B2A2',
   outlineColor: '#2A1E24',
   eyeColor: '#3B6FD8',
+  hairColor: '#3A4668',
+  lipColor: '#E28C8A',
+  browColor: '#3B2D32',
+  rimColor: '#FFF8F5',
+  shadeShift: 0.04,
+  shadeToony: 0.85,
+  rimIntensity: 0.28,
+  faceNormalTransfer: 0.75,
 };
+
+export function createDefaultFaceParams(
+  eyePivotOffset: Vec3Tuple = [0, 0, -0.014],
+): FaceParams {
+  const clampPivot = (v: number): number =>
+    Math.min(EYE_PIVOT_BOUNDS.max, Math.max(EYE_PIVOT_BOUNDS.min, v));
+  return {
+    shape: {
+      jawWidth: 0,
+      chinLength: 0,
+      cheekFullness: 0,
+      eyeSize: 0,
+      eyeSpacing: 0,
+      eyeHeight: 0,
+      noseBridge: 0,
+      mouthWidth: 0,
+    },
+    eyePivotOffset: [
+      clampPivot(eyePivotOffset[0]),
+      clampPivot(eyePivotOffset[1]),
+      clampPivot(eyePivotOffset[2]),
+    ],
+    eyeGaze: {
+      yaw: 0,
+      pitch: 0,
+    },
+    expression: {
+      preset: 'none',
+      weight: 1.0,
+    },
+  };
+}
 
 export interface RecipeArchetypeMeta {
   id: string;
@@ -125,12 +204,8 @@ export function createDefaultRecipe(archetypeMeta: RecipeArchetypeMeta): Charact
       hipWidth: 1.0,
       headScale: 1.0,
     },
-    materials: {
-      skinBase: DEFAULT_ANIME_PALETTE.skinBase,
-      skinShadow: DEFAULT_ANIME_PALETTE.skinShadow,
-      outlineColor: DEFAULT_ANIME_PALETTE.outlineColor,
-      eyeColor: DEFAULT_ANIME_PALETTE.eyeColor,
-    },
+    face: createDefaultFaceParams(eyePivotOffset),
+    materials: { ...DEFAULT_ANIME_PALETTE },
     pose: {
       enabled: false,
       skinningMode: 'lbs',
@@ -167,11 +242,44 @@ export function cloneRecipe(recipe: CharacterRecipe): CharacterRecipe {
       hipWidth: recipe.proportions.hipWidth,
       headScale: recipe.proportions.headScale,
     },
+    face: {
+      shape: {
+        jawWidth: recipe.face.shape.jawWidth,
+        chinLength: recipe.face.shape.chinLength,
+        cheekFullness: recipe.face.shape.cheekFullness,
+        eyeSize: recipe.face.shape.eyeSize,
+        eyeSpacing: recipe.face.shape.eyeSpacing,
+        eyeHeight: recipe.face.shape.eyeHeight,
+        noseBridge: recipe.face.shape.noseBridge,
+        mouthWidth: recipe.face.shape.mouthWidth,
+      },
+      eyePivotOffset: [
+        recipe.face.eyePivotOffset[0],
+        recipe.face.eyePivotOffset[1],
+        recipe.face.eyePivotOffset[2],
+      ],
+      eyeGaze: {
+        yaw: recipe.face.eyeGaze.yaw,
+        pitch: recipe.face.eyeGaze.pitch,
+      },
+      expression: {
+        preset: recipe.face.expression.preset,
+        weight: recipe.face.expression.weight,
+      },
+    },
     materials: {
       skinBase: recipe.materials.skinBase,
       skinShadow: recipe.materials.skinShadow,
       outlineColor: recipe.materials.outlineColor,
       eyeColor: recipe.materials.eyeColor,
+      hairColor: recipe.materials.hairColor,
+      lipColor: recipe.materials.lipColor,
+      browColor: recipe.materials.browColor,
+      rimColor: recipe.materials.rimColor,
+      shadeShift: recipe.materials.shadeShift,
+      shadeToony: recipe.materials.shadeToony,
+      rimIntensity: recipe.materials.rimIntensity,
+      faceNormalTransfer: recipe.materials.faceNormalTransfer,
     },
     pose: {
       enabled: recipe.pose.enabled,
@@ -251,6 +359,136 @@ export function validateRecipe(value: unknown): CharacterRecipe {
     ),
   };
 
+  // Backward-compatible face section (defaults populated if omitted in M1 v2 JSON)
+  let face: FaceParams;
+  if (value.face === undefined) {
+    face = createDefaultFaceParams(archetype.eyePivotOffset);
+  } else {
+    if (!isRecord(value.face)) {
+      throw new Error('Invalid recipe field "face": expected object');
+    }
+    const defaultFace = createDefaultFaceParams(archetype.eyePivotOffset);
+    let shape: FaceShapeParams;
+    if (value.face.shape === undefined) {
+      shape = defaultFace.shape;
+    } else {
+      if (!isRecord(value.face.shape)) {
+        throw new Error('Invalid recipe field "face.shape": expected object');
+      }
+      shape = {
+        jawWidth: assertBoundedNumber(
+          value.face.shape.jawWidth ?? 0,
+          'face.shape.jawWidth',
+          FACE_SHAPE_BOUNDS.jawWidth.min,
+          FACE_SHAPE_BOUNDS.jawWidth.max,
+        ),
+        chinLength: assertBoundedNumber(
+          value.face.shape.chinLength ?? 0,
+          'face.shape.chinLength',
+          FACE_SHAPE_BOUNDS.chinLength.min,
+          FACE_SHAPE_BOUNDS.chinLength.max,
+        ),
+        cheekFullness: assertBoundedNumber(
+          value.face.shape.cheekFullness ?? 0,
+          'face.shape.cheekFullness',
+          FACE_SHAPE_BOUNDS.cheekFullness.min,
+          FACE_SHAPE_BOUNDS.cheekFullness.max,
+        ),
+        eyeSize: assertBoundedNumber(
+          value.face.shape.eyeSize ?? 0,
+          'face.shape.eyeSize',
+          FACE_SHAPE_BOUNDS.eyeSize.min,
+          FACE_SHAPE_BOUNDS.eyeSize.max,
+        ),
+        eyeSpacing: assertBoundedNumber(
+          value.face.shape.eyeSpacing ?? 0,
+          'face.shape.eyeSpacing',
+          FACE_SHAPE_BOUNDS.eyeSpacing.min,
+          FACE_SHAPE_BOUNDS.eyeSpacing.max,
+        ),
+        eyeHeight: assertBoundedNumber(
+          value.face.shape.eyeHeight ?? 0,
+          'face.shape.eyeHeight',
+          FACE_SHAPE_BOUNDS.eyeHeight.min,
+          FACE_SHAPE_BOUNDS.eyeHeight.max,
+        ),
+        noseBridge: assertBoundedNumber(
+          value.face.shape.noseBridge ?? 0,
+          'face.shape.noseBridge',
+          FACE_SHAPE_BOUNDS.noseBridge.min,
+          FACE_SHAPE_BOUNDS.noseBridge.max,
+        ),
+        mouthWidth: assertBoundedNumber(
+          value.face.shape.mouthWidth ?? 0,
+          'face.shape.mouthWidth',
+          FACE_SHAPE_BOUNDS.mouthWidth.min,
+          FACE_SHAPE_BOUNDS.mouthWidth.max,
+        ),
+      };
+    }
+
+    let eyePivotOffset: Vec3Tuple;
+    if (value.face.eyePivotOffset === undefined) {
+      eyePivotOffset = defaultFace.eyePivotOffset;
+    } else {
+      const rawPivot = assertVec3Tuple(value.face.eyePivotOffset, 'face.eyePivotOffset');
+      eyePivotOffset = [
+        assertBoundedNumber(rawPivot[0], 'face.eyePivotOffset[0]', EYE_PIVOT_BOUNDS.min, EYE_PIVOT_BOUNDS.max),
+        assertBoundedNumber(rawPivot[1], 'face.eyePivotOffset[1]', EYE_PIVOT_BOUNDS.min, EYE_PIVOT_BOUNDS.max),
+        assertBoundedNumber(rawPivot[2], 'face.eyePivotOffset[2]', EYE_PIVOT_BOUNDS.min, EYE_PIVOT_BOUNDS.max),
+      ];
+    }
+
+    let eyeGaze: EyeGazeParams;
+    if (value.face.eyeGaze === undefined) {
+      eyeGaze = defaultFace.eyeGaze;
+    } else {
+      if (!isRecord(value.face.eyeGaze)) {
+        throw new Error('Invalid recipe field "face.eyeGaze": expected object');
+      }
+      eyeGaze = {
+        yaw: assertBoundedNumber(
+          value.face.eyeGaze.yaw ?? 0,
+          'face.eyeGaze.yaw',
+          EYE_GAZE_BOUNDS.yaw.min,
+          EYE_GAZE_BOUNDS.yaw.max,
+        ),
+        pitch: assertBoundedNumber(
+          value.face.eyeGaze.pitch ?? 0,
+          'face.eyeGaze.pitch',
+          EYE_GAZE_BOUNDS.pitch.min,
+          EYE_GAZE_BOUNDS.pitch.max,
+        ),
+      };
+    }
+
+    let expression = defaultFace.expression;
+    if (value.face.expression !== undefined) {
+      if (!isRecord(value.face.expression)) {
+        throw new Error('Invalid recipe field "face.expression": expected object');
+      }
+      const preset = value.face.expression.preset ?? 'none';
+      if (
+        typeof preset !== 'string' ||
+        !EXPRESSION_PREVIEW_PRESETS.includes(preset as ExpressionPreviewName)
+      ) {
+        throw new Error(`Invalid recipe field "face.expression.preset": got ${String(preset)}`);
+      }
+      const weight = assertBoundedNumber(
+        value.face.expression.weight ?? 1.0,
+        'face.expression.weight',
+        0,
+        1,
+      );
+      expression = {
+        preset: preset as ExpressionPreviewName,
+        weight,
+      };
+    }
+
+    face = { shape, eyePivotOffset, eyeGaze, expression };
+  }
+
   if (!isRecord(value.materials)) {
     throw new Error('Invalid recipe field "materials": expected object');
   }
@@ -259,6 +497,58 @@ export function validateRecipe(value: unknown): CharacterRecipe {
     skinShadow: assertHexColor(value.materials.skinShadow, 'materials.skinShadow'),
     outlineColor: assertHexColor(value.materials.outlineColor, 'materials.outlineColor'),
     eyeColor: assertHexColor(value.materials.eyeColor, 'materials.eyeColor'),
+    hairColor:
+      value.materials.hairColor === undefined
+        ? DEFAULT_ANIME_PALETTE.hairColor
+        : assertHexColor(value.materials.hairColor, 'materials.hairColor'),
+    lipColor:
+      value.materials.lipColor === undefined
+        ? DEFAULT_ANIME_PALETTE.lipColor
+        : assertHexColor(value.materials.lipColor, 'materials.lipColor'),
+    browColor:
+      value.materials.browColor === undefined
+        ? DEFAULT_ANIME_PALETTE.browColor
+        : assertHexColor(value.materials.browColor, 'materials.browColor'),
+    rimColor:
+      value.materials.rimColor === undefined
+        ? DEFAULT_ANIME_PALETTE.rimColor
+        : assertHexColor(value.materials.rimColor, 'materials.rimColor'),
+    shadeShift:
+      value.materials.shadeShift === undefined
+        ? DEFAULT_ANIME_PALETTE.shadeShift
+        : assertBoundedNumber(
+            value.materials.shadeShift,
+            'materials.shadeShift',
+            MATERIAL_RAMP_BOUNDS.shadeShift.min,
+            MATERIAL_RAMP_BOUNDS.shadeShift.max,
+          ),
+    shadeToony:
+      value.materials.shadeToony === undefined
+        ? DEFAULT_ANIME_PALETTE.shadeToony
+        : assertBoundedNumber(
+            value.materials.shadeToony,
+            'materials.shadeToony',
+            MATERIAL_RAMP_BOUNDS.shadeToony.min,
+            MATERIAL_RAMP_BOUNDS.shadeToony.max,
+          ),
+    rimIntensity:
+      value.materials.rimIntensity === undefined
+        ? DEFAULT_ANIME_PALETTE.rimIntensity
+        : assertBoundedNumber(
+            value.materials.rimIntensity,
+            'materials.rimIntensity',
+            MATERIAL_RAMP_BOUNDS.rimIntensity.min,
+            MATERIAL_RAMP_BOUNDS.rimIntensity.max,
+          ),
+    faceNormalTransfer:
+      value.materials.faceNormalTransfer === undefined
+        ? DEFAULT_ANIME_PALETTE.faceNormalTransfer
+        : assertBoundedNumber(
+            value.materials.faceNormalTransfer,
+            'materials.faceNormalTransfer',
+            MATERIAL_RAMP_BOUNDS.faceNormalTransfer.min,
+            MATERIAL_RAMP_BOUNDS.faceNormalTransfer.max,
+          ),
   };
 
   if (!isRecord(value.pose)) {
@@ -310,6 +600,7 @@ export function validateRecipe(value: unknown): CharacterRecipe {
     schemaVersion: RECIPE_SCHEMA_VERSION,
     archetype,
     proportions,
+    face,
     materials,
     pose,
     export: exportSettings,
@@ -347,10 +638,33 @@ export function recipesEqual(a: CharacterRecipe, b: CharacterRecipe): boolean {
     a.proportions.shoulderWidth === b.proportions.shoulderWidth &&
     a.proportions.hipWidth === b.proportions.hipWidth &&
     a.proportions.headScale === b.proportions.headScale &&
+    a.face.shape.jawWidth === b.face.shape.jawWidth &&
+    a.face.shape.chinLength === b.face.shape.chinLength &&
+    a.face.shape.cheekFullness === b.face.shape.cheekFullness &&
+    a.face.shape.eyeSize === b.face.shape.eyeSize &&
+    a.face.shape.eyeSpacing === b.face.shape.eyeSpacing &&
+    a.face.shape.eyeHeight === b.face.shape.eyeHeight &&
+    a.face.shape.noseBridge === b.face.shape.noseBridge &&
+    a.face.shape.mouthWidth === b.face.shape.mouthWidth &&
+    a.face.eyePivotOffset[0] === b.face.eyePivotOffset[0] &&
+    a.face.eyePivotOffset[1] === b.face.eyePivotOffset[1] &&
+    a.face.eyePivotOffset[2] === b.face.eyePivotOffset[2] &&
+    a.face.eyeGaze.yaw === b.face.eyeGaze.yaw &&
+    a.face.eyeGaze.pitch === b.face.eyeGaze.pitch &&
+    a.face.expression.preset === b.face.expression.preset &&
+    a.face.expression.weight === b.face.expression.weight &&
     a.materials.skinBase === b.materials.skinBase &&
     a.materials.skinShadow === b.materials.skinShadow &&
     a.materials.outlineColor === b.materials.outlineColor &&
     a.materials.eyeColor === b.materials.eyeColor &&
+    a.materials.hairColor === b.materials.hairColor &&
+    a.materials.lipColor === b.materials.lipColor &&
+    a.materials.browColor === b.materials.browColor &&
+    a.materials.rimColor === b.materials.rimColor &&
+    a.materials.shadeShift === b.materials.shadeShift &&
+    a.materials.shadeToony === b.materials.shadeToony &&
+    a.materials.rimIntensity === b.materials.rimIntensity &&
+    a.materials.faceNormalTransfer === b.materials.faceNormalTransfer &&
     a.pose.enabled === b.pose.enabled &&
     a.pose.skinningMode === b.pose.skinningMode &&
     a.pose.clipName === b.pose.clipName &&

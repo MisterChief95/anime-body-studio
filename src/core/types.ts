@@ -212,11 +212,64 @@ export interface ProportionParams {
   headScale: number;
 }
 
+export const STANDARD_EXPRESSION_NAMES = [
+  'blinkLeft',
+  'blinkRight',
+  'happy',
+  'angry',
+  'sad',
+  'relaxed',
+  'surprised',
+  'aa',
+  'ih',
+  'ou',
+  'ee',
+  'oh',
+] as const;
+export type ExpressionName = (typeof STANDARD_EXPRESSION_NAMES)[number];
+export type ExpressionPreviewName = 'none' | 'blink' | ExpressionName;
+
+export interface FaceShapeParams {
+  jawWidth: number;       // [-1..1], 0 = neutral
+  chinLength: number;     // [-1..1], 0 = neutral
+  cheekFullness: number;  // [-1..1], 0 = neutral
+  eyeSize: number;        // [-1..1], 0 = neutral
+  eyeSpacing: number;     // [-1..1], 0 = neutral
+  eyeHeight: number;      // [-1..1], 0 = neutral
+  noseBridge: number;     // [-1..1], 0 = neutral
+  mouthWidth: number;     // [-1..1], 0 = neutral
+}
+
+export interface EyeGazeParams {
+  yaw: number;   // degrees [-25..25]
+  pitch: number; // degrees [-20..20]
+}
+
+export interface ExpressionPreviewState {
+  preset: ExpressionPreviewName;
+  weight: number; // [0..1]
+}
+
+export interface FaceParams {
+  shape: FaceShapeParams;
+  eyePivotOffset: Vec3Tuple; // behind-iris offset relative to eye centroid [-0.05..0.05]
+  eyeGaze: EyeGazeParams;
+  expression: ExpressionPreviewState;
+}
+
 export interface MaterialPalette {
   skinBase: string;
   skinShadow: string;
   outlineColor: string;
   eyeColor: string;
+  hairColor: string;
+  lipColor: string;
+  browColor: string;
+  rimColor: string;
+  shadeShift: number;
+  shadeToony: number;
+  rimIntensity: number;
+  faceNormalTransfer: number;
 }
 
 export interface PosePreviewState {
@@ -243,6 +296,7 @@ export interface CharacterRecipe {
     eyePivotOffset: Vec3Tuple;
   };
   proportions: ProportionParams;
+  face: FaceParams;
   materials: MaterialPalette;
   pose: PosePreviewState;
   export: ExportSettings;
@@ -261,6 +315,8 @@ export interface RenderSnapshot {
   outlineParams: Float32Array; // renderVertCount * 2 ([width, aoBias] TEXCOORD_2)
   indices: Uint32Array;        // indexCount (triangulated)
   evalTimeMs: number;
+  /** Optional per-render-vertex MaterialSlot (not part of the 7-buffer recycle pool). */
+  materialSlots?: Float32Array;
 }
 
 export interface ControlRigMeta {
@@ -292,6 +348,7 @@ export type WorkerInMessage =
   | { type: 'init'; manifest: ArchetypeManifest; binary: ArrayBuffer; recipe: CharacterRecipe }
   | { type: 'update'; recipe: CharacterRecipe }
   | { type: 'export_glb'; recipe: CharacterRecipe; requestId: number }
+  | { type: 'export_vrm'; recipe: CharacterRecipe; requestId: number }
   | {
       type: 'recycle';
       buffers: {
@@ -309,4 +366,5 @@ export type WorkerOutMessage =
   | { type: 'ready'; vertCount: number; faceCount: number; jointCount: number; topologyHash: string; tagsHash: string }
   | { type: 'snapshot'; snapshot: RenderSnapshot }
   | { type: 'glb_ready'; requestId: number; glb: ArrayBuffer }
+  | { type: 'vrm_ready'; requestId: number; vrm: ArrayBuffer }
   | { type: 'error'; message: string };

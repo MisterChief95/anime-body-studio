@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import type { ControlRigMeta, JointDef, MaterialPalette } from '../src/core/types.ts';
 import {
+  DEFAULT_ANIME_PALETTE,
   RecipeHistory,
   cloneRecipe,
   createDefaultRecipe,
@@ -175,6 +176,7 @@ function makeSkinnedTestAsset() {
   ];
 
   const materials: MaterialPalette = {
+    ...DEFAULT_ANIME_PALETTE,
     skinBase: '#FFE6D8',
     skinShadow: '#E6B2A2',
     outlineColor: '#2A1E24',

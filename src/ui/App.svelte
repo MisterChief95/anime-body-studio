@@ -2,12 +2,19 @@
   import { untrack } from 'svelte';
   import type {
     CharacterRecipe,
+    ExpressionPreviewName,
+    FaceShapeParams,
     MaterialPalette,
     OutlinePackingMode,
     ProportionParams,
     SkinningMode,
   } from '../core/types.ts';
   import {
+    EXPRESSION_PREVIEW_PRESETS,
+    EYE_GAZE_BOUNDS,
+    EYE_PIVOT_BOUNDS,
+    FACE_SHAPE_BOUNDS,
+    MATERIAL_RAMP_BOUNDS,
     PROPORTION_BOUNDS,
     RecipeHistory,
     cloneRecipe,
@@ -24,14 +31,35 @@
   import { WorkerClient } from './WorkerClient.ts';
 
   type ProportionKey = keyof ProportionParams;
+  type FaceShapeKey = keyof FaceShapeParams;
+  type RampKey = 'shadeShift' | 'shadeToony' | 'rimIntensity' | 'faceNormalTransfer';
+  type ColorKey = 'skinBase' | 'skinShadow' | 'outlineColor' | 'eyeColor' | 'rimColor' | 'hairColor' | 'lipColor' | 'browColor';
   type PoseClip = CharacterRecipe['pose']['clipName'];
 
-  const PROPORTION_SLIDERS: Array<{ key: ProportionKey; label: string }> = [
-    { key: 'height', label: 'Height' },
-    { key: 'legLength', label: 'Leg Length' },
-    { key: 'shoulderWidth', label: 'Shoulder Width' },
-    { key: 'hipWidth', label: 'Hip Width' },
-    { key: 'headScale', label: 'Head Scale' },
+  const PROPORTION_SLIDERS: Array<{ key: ProportionKey; label: string; min: number; max: number }> = [
+    { key: 'height', label: 'Height', min: PROPORTION_BOUNDS.height.min, max: PROPORTION_BOUNDS.height.max },
+    { key: 'legLength', label: 'Leg Length', min: PROPORTION_BOUNDS.legLength.min, max: PROPORTION_BOUNDS.legLength.max },
+    { key: 'shoulderWidth', label: 'Shoulder Width', min: PROPORTION_BOUNDS.shoulderWidth.min, max: PROPORTION_BOUNDS.shoulderWidth.max },
+    { key: 'hipWidth', label: 'Hip Width', min: PROPORTION_BOUNDS.hipWidth.min, max: PROPORTION_BOUNDS.hipWidth.max },
+    { key: 'headScale', label: 'Head Scale', min: PROPORTION_BOUNDS.headScale.min, max: PROPORTION_BOUNDS.headScale.max },
+  ];
+
+  const FACE_SHAPE_SLIDERS: Array<{ key: FaceShapeKey; label: string; min: number; max: number }> = [
+    { key: 'jawWidth', label: 'Jaw Width', min: FACE_SHAPE_BOUNDS.jawWidth.min, max: FACE_SHAPE_BOUNDS.jawWidth.max },
+    { key: 'chinLength', label: 'Chin Length', min: FACE_SHAPE_BOUNDS.chinLength.min, max: FACE_SHAPE_BOUNDS.chinLength.max },
+    { key: 'cheekFullness', label: 'Cheek Fullness', min: FACE_SHAPE_BOUNDS.cheekFullness.min, max: FACE_SHAPE_BOUNDS.cheekFullness.max },
+    { key: 'eyeSize', label: 'Eye Size', min: FACE_SHAPE_BOUNDS.eyeSize.min, max: FACE_SHAPE_BOUNDS.eyeSize.max },
+    { key: 'eyeSpacing', label: 'Eye Spacing', min: FACE_SHAPE_BOUNDS.eyeSpacing.min, max: FACE_SHAPE_BOUNDS.eyeSpacing.max },
+    { key: 'eyeHeight', label: 'Eye Height', min: FACE_SHAPE_BOUNDS.eyeHeight.min, max: FACE_SHAPE_BOUNDS.eyeHeight.max },
+    { key: 'noseBridge', label: 'Nose Bridge', min: FACE_SHAPE_BOUNDS.noseBridge.min, max: FACE_SHAPE_BOUNDS.noseBridge.max },
+    { key: 'mouthWidth', label: 'Mouth Width', min: FACE_SHAPE_BOUNDS.mouthWidth.min, max: FACE_SHAPE_BOUNDS.mouthWidth.max },
+  ];
+
+  const RAMP_SLIDERS: Array<{ key: RampKey; label: string; min: number; max: number; step: number }> = [
+    { key: 'shadeShift', label: 'Shade Shift', min: MATERIAL_RAMP_BOUNDS.shadeShift.min, max: MATERIAL_RAMP_BOUNDS.shadeShift.max, step: 0.01 },
+    { key: 'shadeToony', label: 'Shade Toony', min: MATERIAL_RAMP_BOUNDS.shadeToony.min, max: MATERIAL_RAMP_BOUNDS.shadeToony.max, step: 0.01 },
+    { key: 'rimIntensity', label: 'Rim Intensity', min: MATERIAL_RAMP_BOUNDS.rimIntensity.min, max: MATERIAL_RAMP_BOUNDS.rimIntensity.max, step: 0.01 },
+    { key: 'faceNormalTransfer', label: 'Face Normal Smooth', min: MATERIAL_RAMP_BOUNDS.faceNormalTransfer.min, max: MATERIAL_RAMP_BOUNDS.faceNormalTransfer.max, step: 0.01 },
   ];
 
   const SHADING_MODES: Array<{ value: ShadingMode; label: string }> = [
@@ -176,15 +204,105 @@
     viewport?.setFlipOutlineV(checked);
   }
 
-  function handleColorInput(key: keyof MaterialPalette, hex: string): void {
+  function handleColorInput(key: ColorKey, hex: string): void {
     recipe.materials[key] = hex;
     viewport?.setPalette(recipe.materials);
   }
 
-  function handleColorCommit(key: keyof MaterialPalette, hex: string): void {
+  function handleColorCommit(key: ColorKey, hex: string): void {
     const next = cloneRecipe(history.getCurrent());
     next.materials[key] = hex;
     applyRecipeCommand(`Change ${key}`, next);
+  }
+
+  function handleFaceShapeInput(
+    key: FaceShapeKey,
+    label: string,
+    value: number,
+  ): void {
+    const next = cloneRecipe(recipe);
+    next.face.shape[key] = value;
+    if (dragGuard.isDragging()) {
+      dragGuard.moveDrag(next);
+      recipe = history.getCurrent();
+      workerClient?.update(recipe);
+    } else {
+      applyRecipeCommand(`Adjust ${label}`, next);
+    }
+  }
+
+  function handleEyePivotZInput(value: number): void {
+    const next = cloneRecipe(recipe);
+    next.face.eyePivotOffset[2] = value;
+    if (dragGuard.isDragging()) {
+      dragGuard.moveDrag(next);
+      recipe = history.getCurrent();
+      workerClient?.update(recipe);
+    } else {
+      applyRecipeCommand('Adjust Eye Pivot Z', next);
+    }
+  }
+
+  function handleEyeGazeInput(axis: 'yaw' | 'pitch', value: number): void {
+    const next = cloneRecipe(recipe);
+    next.face.eyeGaze[axis] = value;
+    if (dragGuard.isDragging()) {
+      dragGuard.moveDrag(next);
+      recipe = history.getCurrent();
+      workerClient?.update(recipe);
+    } else {
+      applyRecipeCommand(`Adjust Eye Gaze ${axis}`, next);
+    }
+  }
+
+  function handleExpressionPresetChange(preset: ExpressionPreviewName): void {
+    const next = cloneRecipe(recipe);
+    next.face.expression.preset = preset;
+    applyRecipeCommand(`Expression (${preset})`, next);
+  }
+
+  function handleExpressionWeightInput(value: number): void {
+    const next = cloneRecipe(recipe);
+    next.face.expression.weight = value;
+    if (dragGuard.isDragging()) {
+      dragGuard.moveDrag(next);
+      recipe = history.getCurrent();
+      workerClient?.update(recipe);
+    } else {
+      applyRecipeCommand('Adjust Expression Weight', next);
+    }
+  }
+
+  function handleRampInput(key: RampKey, label: string, value: number): void {
+    const next = cloneRecipe(recipe);
+    next.materials[key] = value;
+    if (dragGuard.isDragging()) {
+      dragGuard.moveDrag(next);
+      recipe = history.getCurrent();
+    } else {
+      applyRecipeCommand(`Adjust ${label}`, next);
+    }
+    viewport?.setPalette(recipe.materials);
+    if (key === 'faceNormalTransfer') {
+      workerClient?.update(recipe);
+    }
+  }
+
+  async function handleExportVrm(): Promise<void> {
+    if (!workerClient || isExporting) return;
+    isExporting = true;
+    errorMessage = null;
+    statusMessage = 'Packing VRM 1.0 (.vrm, forced T-pose bake)...';
+    try {
+      const vrmBuffer = await workerClient.exportVrm(recipe);
+      const blob = new Blob([vrmBuffer], { type: 'application/octet-stream' });
+      triggerDownload(blob, `${recipe.archetype.id}.vrm`);
+      statusMessage = `Exported ${recipe.archetype.id}.vrm (${(vrmBuffer.byteLength / 1024).toFixed(1)} KB)`;
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      isExporting = false;
+    }
   }
 
   function handlePoseEnabledToggle(checked: boolean): void {
@@ -523,6 +641,14 @@
       >
         {isExporting ? 'Exporting...' : 'Export .glb'}
       </button>
+      <button
+        class="btn"
+        disabled={isExporting}
+        title="Export VRM 1.0 with forced T-pose bake, expressions, and MToon materials"
+        onclick={handleExportVrm}
+      >
+        Export .vrm
+      </button>
 
       <span class="divider"></span>
 
@@ -531,7 +657,7 @@
       </button>
 
       <div class="telemetry-badge">
-        <span class="backend-pill" class:webgpu={backendName === 'WebGPU'}>
+        <span class={['backend-pill', backendName === 'WebGPU' && 'webgpu']}>
           {backendName}
         </span>
         <span>{vertCount}v / {triCount}t</span>
@@ -559,7 +685,6 @@
   <main class="workspace">
     <section
       class="viewport-pane"
-      role="region"
       aria-label="3D Character Viewport"
       ondragover={handleViewportDragOver}
       ondragleave={handleViewportDragLeave}
@@ -587,7 +712,6 @@
           <span>Proportions</span>
         </div>
         {#each PROPORTION_SLIDERS as item (item.key)}
-          {@const bounds = PROPORTION_BOUNDS[item.key]}
           <div class="slider-row">
             <div class="slider-label-row">
               <span>{item.label}</span>
@@ -597,8 +721,8 @@
             </div>
             <input
               type="range"
-              min={bounds.min}
-              max={bounds.max}
+              min={item.min}
+              max={item.max}
               step="0.01"
               value={recipe.proportions[item.key]}
               onpointerdown={() => handleSliderPointerDown(item.label)}
@@ -614,6 +738,149 @@
             />
           </div>
         {/each}
+      </section>
+
+      <section class="section">
+        <div class="section-header">
+          <span>Face & Eyes</span>
+        </div>
+
+        {#each FACE_SHAPE_SLIDERS as item (item.key)}
+          <div class="slider-row">
+            <div class="slider-label-row">
+              <span>{item.label}</span>
+              <span class="slider-value">
+                {recipe.face.shape[item.key].toFixed(2)}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={item.min}
+              max={item.max}
+              step="0.02"
+              value={recipe.face.shape[item.key]}
+              onpointerdown={() => handleSliderPointerDown(item.label)}
+              oninput={(e) =>
+                handleFaceShapeInput(
+                  item.key,
+                  item.label,
+                  Number((e.currentTarget as HTMLInputElement).value),
+                )}
+              onpointerup={handleSliderPointerUp}
+              onpointercancel={handleSliderPointerCancel}
+              onchange={handleSliderPointerUp}
+            />
+          </div>
+        {/each}
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <span>Eye Pivot Z (Behind Iris)</span>
+            <span class="slider-value">
+              {(recipe.face.eyePivotOffset[2] * 1000).toFixed(1)} mm
+            </span>
+          </div>
+          <input
+            type="range"
+            min={EYE_PIVOT_BOUNDS.min}
+            max={EYE_PIVOT_BOUNDS.max}
+            step="0.001"
+            value={recipe.face.eyePivotOffset[2]}
+            onpointerdown={() => handleSliderPointerDown('Eye Pivot Z')}
+            oninput={(e) =>
+              handleEyePivotZInput(
+                Number((e.currentTarget as HTMLInputElement).value),
+              )}
+            onpointerup={handleSliderPointerUp}
+            onpointercancel={handleSliderPointerCancel}
+            onchange={handleSliderPointerUp}
+          />
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <span>Eye Gaze Yaw</span>
+            <span class="slider-value">{recipe.face.eyeGaze.yaw.toFixed(0)}°</span>
+          </div>
+          <input
+            type="range"
+            min={EYE_GAZE_BOUNDS.yaw.min}
+            max={EYE_GAZE_BOUNDS.yaw.max}
+            step="1"
+            value={recipe.face.eyeGaze.yaw}
+            onpointerdown={() => handleSliderPointerDown('Eye Gaze Yaw')}
+            oninput={(e) =>
+              handleEyeGazeInput(
+                'yaw',
+                Number((e.currentTarget as HTMLInputElement).value),
+              )}
+            onpointerup={handleSliderPointerUp}
+            onpointercancel={handleSliderPointerCancel}
+            onchange={handleSliderPointerUp}
+          />
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <span>Eye Gaze Pitch</span>
+            <span class="slider-value">{recipe.face.eyeGaze.pitch.toFixed(0)}°</span>
+          </div>
+          <input
+            type="range"
+            min={EYE_GAZE_BOUNDS.pitch.min}
+            max={EYE_GAZE_BOUNDS.pitch.max}
+            step="1"
+            value={recipe.face.eyeGaze.pitch}
+            onpointerdown={() => handleSliderPointerDown('Eye Gaze Pitch')}
+            oninput={(e) =>
+              handleEyeGazeInput(
+                'pitch',
+                Number((e.currentTarget as HTMLInputElement).value),
+              )}
+            onpointerup={handleSliderPointerUp}
+            onpointercancel={handleSliderPointerCancel}
+            onchange={handleSliderPointerUp}
+          />
+        </div>
+
+        <div class="control-row">
+          <span>Expression</span>
+          <select
+            value={recipe.face.expression.preset}
+            onchange={(e) =>
+              handleExpressionPresetChange(
+                (e.currentTarget as HTMLSelectElement).value as ExpressionPreviewName,
+              )}
+          >
+            {#each EXPRESSION_PREVIEW_PRESETS as preset (preset)}
+              <option value={preset}>{preset}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <span>Expression Weight</span>
+            <span class="slider-value">
+              {recipe.face.expression.weight.toFixed(2)}
+            </span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            value={recipe.face.expression.weight}
+            onpointerdown={() => handleSliderPointerDown('Expression Weight')}
+            oninput={(e) =>
+              handleExpressionWeightInput(
+                Number((e.currentTarget as HTMLInputElement).value),
+              )}
+            onpointerup={handleSliderPointerUp}
+            onpointercancel={handleSliderPointerCancel}
+            onchange={handleSliderPointerUp}
+          />
+        </div>
       </section>
 
       <section class="section">
@@ -642,15 +909,13 @@
           <span>Skinning</span>
           <div class="segmented" style="width: 150px">
             <button
-              class="seg-btn"
-              class:active={recipe.pose.skinningMode === 'lbs'}
+              class={['seg-btn', recipe.pose.skinningMode === 'lbs' && 'active']}
               onclick={() => handleSkinningModeChange('lbs')}
             >
               LBS
             </button>
             <button
-              class="seg-btn"
-              class:active={recipe.pose.skinningMode === 'dqs'}
+              class={['seg-btn', recipe.pose.skinningMode === 'dqs' && 'active']}
               onclick={() => handleSkinningModeChange('dqs')}
             >
               DQS
@@ -682,8 +947,7 @@
         <div class="segmented four">
           {#each SHADING_MODES as mode (mode.value)}
             <button
-              class="seg-btn"
-              class:active={shadingMode === mode.value}
+              class={['seg-btn', shadingMode === mode.value && 'active']}
               onclick={() => handleShadingModeChange(mode.value)}
             >
               {mode.label}
@@ -791,7 +1055,86 @@
                 )}
             />
           </label>
+          <label class="color-item">
+            <span>Eyes</span>
+            <input
+              type="color"
+              value={recipe.materials.eyeColor}
+              oninput={(e) =>
+                handleColorInput(
+                  'eyeColor',
+                  (e.currentTarget as HTMLInputElement).value,
+                )}
+              onchange={(e) =>
+                handleColorCommit(
+                  'eyeColor',
+                  (e.currentTarget as HTMLInputElement).value,
+                )}
+            />
+          </label>
+          <label class="color-item">
+            <span>Hair</span>
+            <input
+              type="color"
+              value={recipe.materials.hairColor}
+              oninput={(e) =>
+                handleColorInput(
+                  'hairColor',
+                  (e.currentTarget as HTMLInputElement).value,
+                )}
+              onchange={(e) =>
+                handleColorCommit(
+                  'hairColor',
+                  (e.currentTarget as HTMLInputElement).value,
+                )}
+            />
+          </label>
+          <label class="color-item">
+            <span>Rim</span>
+            <input
+              type="color"
+              value={recipe.materials.rimColor}
+              oninput={(e) =>
+                handleColorInput(
+                  'rimColor',
+                  (e.currentTarget as HTMLInputElement).value,
+                )}
+              onchange={(e) =>
+                handleColorCommit(
+                  'rimColor',
+                  (e.currentTarget as HTMLInputElement).value,
+                )}
+            />
+          </label>
         </div>
+
+        {#each RAMP_SLIDERS as item (item.key)}
+          <div class="slider-row">
+            <div class="slider-label-row">
+              <span>{item.label}</span>
+              <span class="slider-value">
+                {recipe.materials[item.key].toFixed(2)}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={item.min}
+              max={item.max}
+              step={item.step}
+              value={recipe.materials[item.key]}
+              onpointerdown={() => handleSliderPointerDown(item.label)}
+              oninput={(e) =>
+                handleRampInput(
+                  item.key,
+                  item.label,
+                  Number((e.currentTarget as HTMLInputElement).value),
+                )}
+              onpointerup={handleSliderPointerUp}
+              onpointercancel={handleSliderPointerCancel}
+              onchange={handleSliderPointerUp}
+            />
+          </div>
+        {/each}
       </section>
 
       <section class="section">
@@ -803,15 +1146,13 @@
           <span>Outline Attribute Packing</span>
           <div class="segmented">
             <button
-              class="seg-btn"
-              class:active={recipe.export.outlinePacking === 'texcoord'}
+              class={['seg-btn', recipe.export.outlinePacking === 'texcoord' && 'active']}
               onclick={() => handleOutlinePackingChange('texcoord')}
             >
               TEXCOORD_1/2
             </button>
             <button
-              class="seg-btn"
-              class:active={recipe.export.outlinePacking === 'color0'}
+              class={['seg-btn', recipe.export.outlinePacking === 'color0' && 'active']}
               onclick={() => handleOutlinePackingChange('color0')}
             >
               COLOR_0

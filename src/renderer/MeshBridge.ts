@@ -1,5 +1,5 @@
 import { BufferAttribute, BufferGeometry } from 'three/webgpu';
-import type { RenderSnapshot } from '../core/types.ts';
+import { MaterialSlot, type RenderSnapshot } from '../core/types.ts';
 import {
   extractRecyclePayload,
   shouldRebuildGeometryTopology,
@@ -32,6 +32,7 @@ export class MeshBridge {
   private uv0Attr: BufferAttribute | null = null;
   private uv1Attr: BufferAttribute | null = null;
   private uv2Attr: BufferAttribute | null = null;
+  private matSlotAttr: BufferAttribute | null = null;
   private indexAttr: BufferAttribute | null = null;
 
   constructor() {
@@ -58,6 +59,11 @@ export class MeshBridge {
       this.posAttr.array.length !== snapshot.positions.length ||
       this.indexAttr.array.length !== snapshot.indices.length;
 
+    const matSlots =
+      snapshot.materialSlots && snapshot.materialSlots.length === snapshot.renderVertCount
+        ? snapshot.materialSlots
+        : new Float32Array(snapshot.renderVertCount).fill(MaterialSlot.Body);
+
     if (
       needsRebuild ||
       this.posAttr === null ||
@@ -66,6 +72,7 @@ export class MeshBridge {
       this.uv0Attr === null ||
       this.uv1Attr === null ||
       this.uv2Attr === null ||
+      this.matSlotAttr === null ||
       this.indexAttr === null
     ) {
       this.posAttr = new BufferAttribute(snapshot.positions, 3);
@@ -74,6 +81,7 @@ export class MeshBridge {
       this.uv0Attr = new BufferAttribute(snapshot.uv0, 2);
       this.uv1Attr = new BufferAttribute(snapshot.outlineOct, 2);
       this.uv2Attr = new BufferAttribute(snapshot.outlineParams, 2);
+      this.matSlotAttr = new BufferAttribute(matSlots, 1);
       this.indexAttr = new BufferAttribute(snapshot.indices, 1);
 
       this.geometry.setAttribute('position', this.posAttr);
@@ -82,6 +90,7 @@ export class MeshBridge {
       this.geometry.setAttribute('uv', this.uv0Attr);
       this.geometry.setAttribute('uv1', this.uv1Attr);
       this.geometry.setAttribute('uv2', this.uv2Attr);
+      this.geometry.setAttribute('matSlot', this.matSlotAttr);
       this.geometry.setIndex(this.indexAttr);
 
       this.topologyRevision = snapshot.topologyRevision;
@@ -106,6 +115,9 @@ export class MeshBridge {
 
       this.uv2Attr.array = snapshot.outlineParams;
       this.uv2Attr.needsUpdate = true;
+
+      this.matSlotAttr.array = matSlots;
+      this.matSlotAttr.needsUpdate = true;
 
       this.indexAttr.array = snapshot.indices;
       this.indexAttr.needsUpdate = true;
@@ -136,6 +148,7 @@ export class MeshBridge {
     this.uv0Attr = null;
     this.uv1Attr = null;
     this.uv2Attr = null;
+    this.matSlotAttr = null;
     this.indexAttr = null;
     this.geometry.dispose();
     return remaining;

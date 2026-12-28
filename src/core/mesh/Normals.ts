@@ -1,4 +1,4 @@
-import type { QuadMesh, RenderVertexTable } from '../types.ts';
+import { ZoneId, type QuadMesh, type RenderVertexTable } from '../types.ts';
 import { faceOf, nextHe } from './QuadMesh.ts';
 import { HARD_CREASE_THRESHOLD } from './RenderVertexTable.ts';
 
@@ -141,6 +141,7 @@ export function computeRenderGeometryAttributes(
   table: RenderVertexTable,
   indices: Uint32Array,
   flipOutlineV: boolean,
+  faceNormalTransferStrength = 0,
 ): RenderGeometryAttributes {
   const { vertCount, faceCount, pos, heVert, heTwin, heUv, heCrease, outlineWidth } = mesh;
   const rvCount = table.renderVertCount;
@@ -307,6 +308,82 @@ export function computeRenderGeometryAttributes(
     normals[rOff] = cornerNormals[cOff];
     normals[rOff + 1] = cornerNormals[cOff + 1];
     normals[rOff + 2] = cornerNormals[cOff + 2];
+  }
+
+  // 3b. Optional anime spherical face-normal transfer for clean cel shadow terminators
+  const clampedTransfer = Math.min(1, Math.max(0, faceNormalTransferStrength));
+  if (clampedTransfer > 0) {
+    let fMinX = Infinity;
+    let fMaxX = -Infinity;
+    let fMinY = Infinity;
+    let fMaxY = -Infinity;
+    let fMinZ = Infinity;
+    let fMaxZ = -Infinity;
+    let foundFace = false;
+
+    for (let v = 0; v < vertCount; v++) {
+      const z = mesh.vertZone[v];
+      if (
+        mesh.faceNormalBlend[v] > 0 ||
+        z === ZoneId.FaceMask ||
+        z === ZoneId.Head
+      ) {
+        const o = v * 3;
+        const px = pos[o];
+        const py = pos[o + 1];
+        const pz = pos[o + 2];
+        if (px < fMinX) fMinX = px;
+        if (px > fMaxX) fMaxX = px;
+        if (py < fMinY) fMinY = py;
+        if (py > fMaxY) fMaxY = py;
+        if (pz < fMinZ) fMinZ = pz;
+        if (pz > fMaxZ) fMaxZ = pz;
+        foundFace = true;
+      }
+    }
+
+    if (foundFace) {
+      const cx = 0;
+      const cy = 0.5 * (fMinY + fMaxY);
+      const radius = Math.max(
+        0.04,
+        0.5 * Math.hypot(fMaxX - fMinX, fMaxY - fMinY, fMaxZ - fMinZ) * 0.58,
+      );
+      // Offset sphere center slightly behind (-Z) to produce smooth anime face shadow wraps
+      const cz = 0.5 * (fMinZ + fMaxZ) - radius * 0.25;
+
+      for (let rv = 0; rv < rvCount; rv++) {
+        const mv = table.renderToMeshVert[rv];
+        const zone = mesh.vertZone[mv];
+        const rawBlend =
+          mesh.faceNormalBlend[mv] > 0
+            ? mesh.faceNormalBlend[mv]
+            : zone === ZoneId.FaceMask
+              ? 1.0
+              : 0;
+        const w = Math.min(1, Math.max(0, rawBlend * clampedTransfer));
+        if (w <= 0) continue;
+
+        const rOff = rv * 3;
+        const sx = positions[rOff] - cx;
+        const sy = positions[rOff + 1] - cy;
+        const sz = positions[rOff + 2] - cz;
+        const sLen = Math.hypot(sx, sy, sz);
+        if (sLen <= NORMAL_EPS) continue;
+
+        const invS = 1 / sLen;
+        const bx = normals[rOff] * (1 - w) + sx * invS * w;
+        const by = normals[rOff + 1] * (1 - w) + sy * invS * w;
+        const bz = normals[rOff + 2] * (1 - w) + sz * invS * w;
+        const bLen = Math.hypot(bx, by, bz);
+        if (bLen > NORMAL_EPS) {
+          const invB = 1 / bLen;
+          normals[rOff] = bx * invB;
+          normals[rOff + 1] = by * invB;
+          normals[rOff + 2] = bz * invB;
+        }
+      }
+    }
   }
 
   // 4. Compute tangent frames (T, B, N) per renderVert
