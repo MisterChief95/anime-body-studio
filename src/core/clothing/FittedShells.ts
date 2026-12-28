@@ -1,3 +1,4 @@
+import { chooseQuadDiagonals } from '../mesh/Triangulate.ts';
 import {
   VertFlag,
   type QuadMesh,
@@ -276,6 +277,8 @@ export function buildFittedShell(
   // Key per (meshVert, quantized UV) so UV seams stay cleanly split on garments
   const vertMap = new Map<string, number>();
 
+  const diagonals = chooseQuadDiagonals(bodyMesh);
+
   for (const f of selectedFaces) {
     const b = f * 4;
     const cornerVerts: number[] = [];
@@ -316,9 +319,11 @@ export function buildFittedShell(
     }
 
     quads.push(cornerVerts[0], cornerVerts[1], cornerVerts[2], cornerVerts[3]);
+    // Same diagonal as the body underneath, so shells stay mirrored and don't poke through.
+    const d = diagonals[f];
     indices.push(
-      cornerVerts[0], cornerVerts[1], cornerVerts[2],
-      cornerVerts[0], cornerVerts[2], cornerVerts[3],
+      cornerVerts[d], cornerVerts[d + 1], cornerVerts[d + 2],
+      cornerVerts[d], cornerVerts[d + 2], cornerVerts[(d + 3) % 4],
     );
   }
 
