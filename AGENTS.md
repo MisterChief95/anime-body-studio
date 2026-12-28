@@ -13,7 +13,7 @@ Compact engineering guide for **Anime Body Studio**. Read [docs/ARCHITECTURE.md]
 - **`tools/blender/`** — Standalone Blender Python exporters/rig builders (`export_archetype.py`, `build_control_rig.py`).
 - **`assets/archetypes/<id>/<version>/`** — Immutable versioned base archetypes (never overwrite released versions; migration projects from old surfaces).
 
-## Critical Geometry & Export Invariants (Must Pass in `npm test`)
+## Critical Geometry & Export Invariants (Must Pass in `pnpm test`)
 1. **All-Quad Manifold Integrity:** `heTwin[heTwin[h]] === h` for all interior half-edges; `vertHe[v]` points to a valid outgoing half-edge.
 2. **Winding-Reversed Symmetry:** Reflection reverses winding, so every base half-edge must satisfy:
    `heVert[mirrorBaseHe[h]] === mirrorVert[heVert[nextHe(h)]]`
@@ -24,8 +24,9 @@ Compact engineering guide for **Anime Body Studio**. Read [docs/ARCHITECTURE.md]
 6. **Tangent-Space Outlines & glTF Compliance:** Pack smoothed outline normals in **tangent space** (oct-encoded in `TEXCOORD_1`) and width in `TEXCOORD_2.x`; never emit `COLOR_0` by default (glTF multiplies `COLOR_0` into base color). Verify V-axis polarity (`octY`) on round-trip.
 
 ## Commands & Workflow
-- **Tests:** `npm test` (`node --test tests/*.test.ts` using `node:test` + `node:assert/strict` — zero external deps!)
-- **Typecheck (when node_modules installed):** `npm run typecheck`
-- **Build (when node_modules installed):** `npm run build`
-- **Dev server (when node_modules installed):** `npm run dev`
-- Work in clean feature branches / git worktrees, keep commits focused, and ensure `npm test` passes before merging into `main`.
+- **Package manager:** Prefer **`pnpm`** over `npm` (`pnpm install`).
+- **Tests:** `pnpm test` (`node --test tests/*.test.ts` using `node:test` + `node:assert/strict` — zero external deps!)
+- **Typecheck (when node_modules installed):** `pnpm typecheck`
+- **Build (when node_modules installed):** `pnpm build`
+- **Dev server (when node_modules installed):** `pnpm dev`
+- Work in clean feature branches / git worktrees, keep commits focused, and ensure `pnpm test` passes before merging into `main`.
