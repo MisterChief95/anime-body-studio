@@ -81,7 +81,7 @@ export function appendLoftedBun(
       const px = spec.center[0] + a[0] * axOff + (u[0] * Math.cos(theta) + v[0] * Math.sin(theta)) * rad;
       const py = spec.center[1] + a[1] * axOff + (u[1] * Math.cos(theta) + v[1] * Math.sin(theta)) * rad;
       const pz = spec.center[2] + a[2] * axOff + (u[2] * Math.cos(theta) + v[2] * Math.sin(theta)) * rad;
-      row.push(target.addVert([px, py, pz], j / lonSegs, t, 0.95, headJointIdx, 1.0));
+      row.push(target.addVert([px, py, pz], j / lonSegs, 1 - t, 0.95, headJointIdx, 1.0));
     }
     grid.push(row);
   }
@@ -103,7 +103,7 @@ export function appendLoftedBun(
       spec.center[2] + a[2] * r * (0.85 - 0.72),
     ],
     0.5,
-    0.0,
+    1.0,
     0.95,
     headJointIdx,
     1.0,
@@ -115,7 +115,7 @@ export function appendLoftedBun(
       spec.center[2] + a[2] * r * (0.85 + 0.72),
     ],
     0.5,
-    1.0,
+    0.0,
     0.95,
     headJointIdx,
     1.0,

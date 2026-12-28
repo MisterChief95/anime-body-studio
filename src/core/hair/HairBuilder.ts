@@ -192,7 +192,8 @@ function buildScalpCap(
         const py = bodyMesh.pos[o + 1] + ny * scalpOffset;
         const pz = bodyMesh.pos[o + 2] + nz * scalpOffset;
         const u = 0.5 + Math.atan2(px, pz) / (Math.PI * 2);
-        const v = Math.min(1, Math.max(0, (py - bounds.minY) / bounds.height));
+        // Top-left UV origin: v = 0 at the crown.
+        const v = Math.min(1, Math.max(0, 1 - (py - bounds.minY) / bounds.height));
         outV = acc.addVert([px, py, pz], u, v, 0.85, headJointIdx, 1.0);
         remap[mv] = outV;
       }

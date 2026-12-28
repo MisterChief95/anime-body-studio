@@ -1399,6 +1399,7 @@ export class CharacterStack {
         normals: clothing.normals,
         uv0: clothing.uv0,
         quads: clothing.quads,
+        materialSlots: clothing.materialSlots,
       });
     }
 
