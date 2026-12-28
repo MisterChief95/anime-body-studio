@@ -402,6 +402,8 @@ export function createDefaultRecipe(archetypeMeta: RecipeArchetypeMeta): Charact
       flipOutlineV: false,
       bakeTPose: false,
       embedControlRigMeta: true,
+      includeSpringBones: true,
+      includeTwistConstraints: true,
     },
   };
 }
@@ -540,6 +542,8 @@ export function cloneRecipe(recipe: CharacterRecipe): CharacterRecipe {
       flipOutlineV: recipe.export.flipOutlineV,
       bakeTPose: recipe.export.bakeTPose,
       embedControlRigMeta: recipe.export.embedControlRigMeta,
+      includeSpringBones: recipe.export.includeSpringBones ?? true,
+      includeTwistConstraints: recipe.export.includeTwistConstraints ?? true,
     },
   };
 }
@@ -1130,6 +1134,14 @@ export function validateRecipe(value: unknown): CharacterRecipe {
       value.export.embedControlRigMeta,
       'export.embedControlRigMeta',
     ),
+    includeSpringBones:
+      value.export.includeSpringBones === undefined
+        ? true
+        : assertBoolean(value.export.includeSpringBones, 'export.includeSpringBones'),
+    includeTwistConstraints:
+      value.export.includeTwistConstraints === undefined
+        ? true
+        : assertBoolean(value.export.includeTwistConstraints, 'export.includeTwistConstraints'),
   };
 
   return {
@@ -1273,7 +1285,9 @@ export function recipesEqual(a: CharacterRecipe, b: CharacterRecipe): boolean {
     a.export.outlinePacking === b.export.outlinePacking &&
     a.export.flipOutlineV === b.export.flipOutlineV &&
     a.export.bakeTPose === b.export.bakeTPose &&
-    a.export.embedControlRigMeta === b.export.embedControlRigMeta
+    a.export.embedControlRigMeta === b.export.embedControlRigMeta &&
+    (a.export.includeSpringBones ?? true) === (b.export.includeSpringBones ?? true) &&
+    (a.export.includeTwistConstraints ?? true) === (b.export.includeTwistConstraints ?? true)
   );
 }
 

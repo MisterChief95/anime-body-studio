@@ -428,6 +428,8 @@ export interface ExportSettings {
   flipOutlineV: boolean;
   bakeTPose: boolean;
   embedControlRigMeta: boolean;
+  includeSpringBones?: boolean;
+  includeTwistConstraints?: boolean;
 }
 
 export interface CharacterRecipe {
@@ -499,6 +501,7 @@ export type WorkerInMessage =
   | { type: 'update'; recipe: CharacterRecipe }
   | { type: 'export_glb'; recipe: CharacterRecipe; requestId: number }
   | { type: 'export_vrm'; recipe: CharacterRecipe; requestId: number }
+  | { type: 'export_obj'; recipe: CharacterRecipe; requestId: number }
   | {
       type: 'recycle';
       buffers: {
@@ -517,4 +520,5 @@ export type WorkerOutMessage =
   | { type: 'snapshot'; snapshot: RenderSnapshot }
   | { type: 'glb_ready'; requestId: number; glb: ArrayBuffer }
   | { type: 'vrm_ready'; requestId: number; vrm: ArrayBuffer }
+  | { type: 'obj_ready'; requestId: number; objText: string }
   | { type: 'error'; message: string };

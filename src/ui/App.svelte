@@ -564,13 +564,30 @@
   }
 
   function handleExportFlagChange(
-    key: 'bakeTPose' | 'embedControlRigMeta' | 'flipOutlineV',
+    key: 'bakeTPose' | 'embedControlRigMeta' | 'flipOutlineV' | 'includeSpringBones' | 'includeTwistConstraints',
     checked: boolean,
     label: string,
   ): void {
     const next = cloneRecipe(recipe);
     next.export[key] = checked;
     applyRecipeCommand(label, next);
+  }
+
+  async function handleExportObj(): Promise<void> {
+    if (!workerClient || isExporting) return;
+    isExporting = true;
+    errorMessage = null;
+    statusMessage = 'Exporting lossless all-quad .obj...';
+    try {
+      const objText = await workerClient.exportObj(recipe);
+      const blob = new Blob([objText], { type: 'text/plain;charset=utf-8' });
+      triggerDownload(blob, `${recipe.archetype.id}.obj`);
+      statusMessage = `Exported ${recipe.archetype.id}.obj (${(objText.length / 1024).toFixed(1)} KB)`;
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      isExporting = false;
+    }
   }
 
   function triggerDownload(blob: Blob, filename: string): void {
@@ -870,6 +887,14 @@
         onclick={handleExportVrm}
       >
         Export .vrm
+      </button>
+      <button
+        class="btn"
+        disabled={isExporting}
+        title="Export lossless all-quad Wavefront .obj for DCC editing"
+        onclick={handleExportObj}
+      >
+        Export .obj
       </button>
 
       <span class="divider"></span>
@@ -1800,6 +1825,38 @@
                 )}
             />
             <span>Flip Outline V on Export</span>
+          </label>
+        </div>
+
+        <div class="control-row">
+          <label class="toggle-label">
+            <input
+              type="checkbox"
+              checked={recipe.export.includeSpringBones ?? true}
+              onchange={(e) =>
+                handleExportFlagChange(
+                  'includeSpringBones',
+                  (e.currentTarget as HTMLInputElement).checked,
+                  'Toggle VRM SpringBones',
+                )}
+            />
+            <span>VRM SpringBones (Physics)</span>
+          </label>
+        </div>
+
+        <div class="control-row">
+          <label class="toggle-label">
+            <input
+              type="checkbox"
+              checked={recipe.export.includeTwistConstraints ?? true}
+              onchange={(e) =>
+                handleExportFlagChange(
+                  'includeTwistConstraints',
+                  (e.currentTarget as HTMLInputElement).checked,
+                  'Toggle VRM Twist Constraints',
+                )}
+            />
+            <span>VRM Twist Roll Drivers</span>
           </label>
         </div>
       </section>
