@@ -82,6 +82,9 @@ export class SnapshotBufferPool {
         this._reuseCount += 1;
         return slot;
       }
+
+      // Sized for an earlier topology: evict it so current-size buffers can be recycled.
+      this.pool.splice(i, 1);
     }
 
     this._allocCount += 1;
@@ -193,6 +196,11 @@ export class WorkerRuntime {
     this.pool = new SnapshotBufferPool(maxPoolSize);
   }
 
+  /** An update queued before an init belongs to the previous archetype. */
+  discardPendingUpdate(): void {
+    this.pendingUpdate = null;
+  }
+
   getPendingUpdateCount(): number {
     return this.pendingUpdate !== null ? 1 : 0;
   }
@@ -204,6 +212,7 @@ export class WorkerRuntime {
         break;
       case 'init':
         this.initQueue.push(msg);
+        this.discardPendingUpdate();
         break;
       case 'update':
         // Latest-slider-message coalescing: overwrite any pending update
@@ -244,6 +253,7 @@ export class WorkerRuntime {
           this.pool.clear();
           out.push({
             type: 'ready',
+            requestId: msg.requestId,
             vertCount: bundle.mesh.vertCount,
             faceCount: bundle.mesh.faceCount,
             jointCount: bundle.joints.length,
@@ -263,6 +273,7 @@ export class WorkerRuntime {
         } catch (err) {
           out.push({
             type: 'error',
+            requestId: msg.requestId,
             message: err instanceof Error ? err.message : String(err),
           });
         }
@@ -305,6 +316,7 @@ export class WorkerRuntime {
         } catch (err) {
           out.push({
             type: 'error',
+            requestId: msg.requestId,
             message: err instanceof Error ? err.message : String(err),
           });
         }
@@ -323,6 +335,7 @@ export class WorkerRuntime {
         } catch (err) {
           out.push({
             type: 'error',
+            requestId: msg.requestId,
             message: err instanceof Error ? err.message : String(err),
           });
         }
@@ -341,6 +354,7 @@ export class WorkerRuntime {
         } catch (err) {
           out.push({
             type: 'error',
+            requestId: msg.requestId,
             message: err instanceof Error ? err.message : String(err),
           });
         }
@@ -370,10 +384,11 @@ const workerGlobal: WorkerGlobalLike | null =
 
 if (workerGlobal !== null) {
   const runtime = new WorkerRuntime(3);
-  let flushScheduled = false;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
   const runFlush = (): void => {
-    flushScheduled = false;
+    if (flushTimer !== null) clearTimeout(flushTimer);
+    flushTimer = null;
     const messages = runtime.flush();
     for (let i = 0; i < messages.length; i++) {
       const outMsg = messages[i];
@@ -387,10 +402,16 @@ if (workerGlobal !== null) {
   };
 
   workerGlobal.onmessage = (ev: { data: WorkerInMessage }): void => {
+    // Finish work queued ahead of an init (e.g. exports) against the old archetype.
+    if (ev.data.type === 'init') {
+      runtime.discardPendingUpdate();
+      runFlush();
+    }
     runtime.enqueue(ev.data);
-    if (!flushScheduled) {
-      flushScheduled = true;
-      queueMicrotask(runFlush);
+    if (flushTimer === null) {
+      // A timer task (not a microtask) lets already-queued messages arrive first,
+      // so a burst of slider updates coalesces into one evaluation.
+      flushTimer = setTimeout(runFlush, 0);
     }
   };
 }

@@ -408,6 +408,18 @@ export function createDefaultRecipe(archetypeMeta: RecipeArchetypeMeta): Charact
   };
 }
 
+/**
+ * Re-targets a recipe saved for another base mesh. Sculpt deltas index vertices of
+ * the original topology, so they are dropped. Mutates `recipe`.
+ */
+export function rebindRecipeToArchetype(
+  recipe: CharacterRecipe,
+  archetype: CharacterRecipe['archetype'],
+): void {
+  recipe.archetype = { ...archetype, eyePivotOffset: [...archetype.eyePivotOffset] };
+  recipe.sculpt.deltas = [];
+}
+
 export function cloneRecipe(recipe: CharacterRecipe): CharacterRecipe {
   return {
     schemaVersion: recipe.schemaVersion,
