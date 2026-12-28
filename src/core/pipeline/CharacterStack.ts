@@ -1089,8 +1089,9 @@ export class CharacterStack {
         outlineOct: bodyAttrs.outlineOct,
         outlineParams: bodyAttrs.outlineParams,
         indices: topo.indices,
-        boneIndices: topo.renderBoneIndices,
-        boneWeights: topo.renderBoneWeights,
+        // Copies: VRM export rebinds these in place, and the originals are cached.
+        boneIndices: topo.renderBoneIndices.slice(),
+        boneWeights: topo.renderBoneWeights.slice(),
         triangleMaterials: topo.triangleMaterials,
         extraVerts: 0,
       };
