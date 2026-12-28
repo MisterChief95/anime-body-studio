@@ -59,3 +59,30 @@ test('rebinding a recipe drops sculpt deltas and adopts the archetype', () => {
   assert.equal(recipe.archetype.id, 'other');
   assert.deepEqual(recipe.sculpt.deltas, []);
 });
+
+test('the worker drops a queued update and its timer when an init arrives', async () => {
+  const { manifest, binary } = loadTestArchetypeFixture();
+  const recipe = createDefaultRecipe(manifest);
+  const posted: string[] = [];
+  const scope = {
+    onmessage: null as null | ((ev: { data: WorkerInMessage }) => void),
+    postMessage: (msg: { type: string }) => posted.push(msg.type),
+  };
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+  Object.assign(globalThis, { self: scope });
+  try {
+    // A query string gives a fresh module instance that wires itself to `self`.
+    const specifier: string = '../src/core/pipeline/CoreWorker.ts?onmessage';
+    await import(specifier);
+    scope.onmessage!({ data: { type: 'init', manifest, binary: binary.slice(0), recipe } });
+    await tick();
+    posted.length = 0;
+
+    scope.onmessage!({ data: { type: 'update', recipe } });
+    scope.onmessage!({ data: { type: 'init', manifest, binary: binary.slice(0), recipe } });
+    await tick();
+    assert.deepEqual(posted, ['ready', 'snapshot']);
+  } finally {
+    Reflect.deleteProperty(globalThis, 'self');
+  }
+});

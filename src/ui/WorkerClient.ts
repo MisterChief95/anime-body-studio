@@ -134,8 +134,9 @@ export class WorkerClient {
 
   update(recipe: CharacterRecipe): void {
     if (this.disposed) return;
-    // The UI is live before any archetype is loaded; there is nothing to evaluate then.
-    if (!this.hasBundle) return;
+    // Nothing to evaluate before a first load. While an init is in flight the recipe
+    // still belongs to the old archetype; App sends a fresh update once it settles.
+    if (!this.hasBundle || this.pendingInits.size > 0) return;
     const msg: WorkerInMessage = {
       type: 'update',
       recipe: cloneRecipe(recipe),

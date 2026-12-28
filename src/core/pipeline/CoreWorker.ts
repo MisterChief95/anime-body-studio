@@ -196,6 +196,11 @@ export class WorkerRuntime {
     this.pool = new SnapshotBufferPool(maxPoolSize);
   }
 
+  /** An update queued before an init belongs to the previous archetype. */
+  discardPendingUpdate(): void {
+    this.pendingUpdate = null;
+  }
+
   getPendingUpdateCount(): number {
     return this.pendingUpdate !== null ? 1 : 0;
   }
@@ -207,8 +212,7 @@ export class WorkerRuntime {
         break;
       case 'init':
         this.initQueue.push(msg);
-        // An update queued before this init belongs to the previous archetype.
-        this.pendingUpdate = null;
+        this.discardPendingUpdate();
         break;
       case 'update':
         // Latest-slider-message coalescing: overwrite any pending update
@@ -380,10 +384,11 @@ const workerGlobal: WorkerGlobalLike | null =
 
 if (workerGlobal !== null) {
   const runtime = new WorkerRuntime(3);
-  let flushScheduled = false;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
   const runFlush = (): void => {
-    flushScheduled = false;
+    if (flushTimer !== null) clearTimeout(flushTimer);
+    flushTimer = null;
     const messages = runtime.flush();
     for (let i = 0; i < messages.length; i++) {
       const outMsg = messages[i];
@@ -398,13 +403,15 @@ if (workerGlobal !== null) {
 
   workerGlobal.onmessage = (ev: { data: WorkerInMessage }): void => {
     // Finish work queued ahead of an init (e.g. exports) against the old archetype.
-    if (ev.data.type === 'init') runFlush();
+    if (ev.data.type === 'init') {
+      runtime.discardPendingUpdate();
+      runFlush();
+    }
     runtime.enqueue(ev.data);
-    if (!flushScheduled) {
-      flushScheduled = true;
+    if (flushTimer === null) {
       // A timer task (not a microtask) lets already-queued messages arrive first,
       // so a burst of slider updates coalesces into one evaluation.
-      setTimeout(runFlush, 0);
+      flushTimer = setTimeout(runFlush, 0);
     }
   };
 }

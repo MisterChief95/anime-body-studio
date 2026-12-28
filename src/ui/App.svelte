@@ -674,6 +674,8 @@
       workerClient.update(recipe);
     } catch (err) {
       if (seq !== loadSeq) return;
+      // Apply any edits skipped while the rejected bundle was in flight.
+      workerClient.update(recipe);
       statusMessage = 'Archetype load failed';
       errorMessage = err instanceof Error ? err.message : String(err);
     }
