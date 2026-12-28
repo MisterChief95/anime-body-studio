@@ -1,3 +1,5 @@
+import type { Vec3Tuple } from '../types.ts';
+import { worldDeltaToRestLocal, worldVecToRestLocal } from './RestFrames.ts';
 import type { JointDef } from '../types.ts';
 import {
   mat4FromTranslationRotationScale,
@@ -296,6 +298,13 @@ export function evaluateTestPose(
     setDeltaAxisAngle(deltaRots, headIdx, 1, 0, 0, -0.20 * phase, scratchA, scratchB);
     setDeltaAxisAngle(deltaRots, upperArmL, 0, 1, 0, -0.65 * phase, scratchA, scratchB);
     setDeltaAxisAngle(deltaRots, upperArmR, 0, 1, 0, 0.65 * phase, scratchA, scratchB);
+  }
+
+  // The clips above are authored in world axes.
+  for (let j = 0; j < n; j++) {
+    const offset: Vec3Tuple = [posOffsets[j * 3], posOffsets[j * 3 + 1], posOffsets[j * 3 + 2]];
+    posOffsets.set(worldVecToRestLocal(joints, joints[j].parentIndex, offset), j * 3);
+    deltaRots.set(worldDeltaToRestLocal(joints, j, deltaRots.subarray(j * 4, j * 4 + 4)), j * 4);
   }
 
   return composePosedWorldMatrices(joints, posOffsets, deltaRots, outWorldMatrices);

@@ -39,6 +39,7 @@ import { exportQuadObj, type QuadObjLayerInput } from '../io/QuadObjExporter.ts'
 import { buildGltfMaterialGroups, packVrm, type VrmMetaInput } from '../io/VrmPacker.ts';
 import { applyArmTwoBoneIkToPose, solveEyeAim } from '../rig/IK.ts';
 import { bindSecondaryRigWeights, synthesizeExportRigProfile } from '../rig/RigProfile.ts';
+import { worldVecToRestLocal } from '../rig/RestFrames.ts';
 import { applyProportionsAndBake, bakeTPoseInPlace, type BakedCharacterRest } from '../rig/Skeleton.ts';
 import { evaluateTestPose, skinMeshDqs, skinMeshLbs } from '../rig/Skinning.ts';
 
@@ -1361,7 +1362,12 @@ export class CharacterStack {
         bakeTPose: true,
       },
       controlRigMeta,
-      eyeLookAtOffset,
+      // VRM wants this in the head bone's local frame.
+      eyeLookAtOffset: worldVecToRestLocal(
+        baked.joints,
+        headJoint ? baked.joints.indexOf(headJoint) : -1,
+        eyeLookAtOffset,
+      ),
       clothingColors: {
         topColor: recipe.clothing.topColor,
         bottomColor: recipe.clothing.bottomColor,

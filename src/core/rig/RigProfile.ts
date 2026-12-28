@@ -1,3 +1,4 @@
+import { restWorldRotation, worldVecToRestLocal } from './RestFrames.ts';
 import { findJointByPriority } from './JointLookup.ts';
 import {
   MaterialSlot,
@@ -10,7 +11,7 @@ import {
   type Vec3Tuple,
 } from '../types.ts';
 import { computeEyePivots } from '../face/FaceMorphs.ts';
-import { quatConjugate, quatMultiply, quatNormalize } from '../math/dualquat.ts';
+import { quatConjugate } from '../math/dualquat.ts';
 
 export interface TwistConstraintSpec {
   targetJointName: string;
@@ -59,23 +60,6 @@ function findJointIdx(joints: readonly JointDef[], pattern: RegExp): number {
   return joints.findIndex((j) => pattern.test(j.name));
 }
 
-function computeWorldRotation(joints: readonly JointDef[], idx: number): QuatTuple {
-  if (idx < 0 || idx >= joints.length) return [0, 0, 0, 1];
-  const chain: number[] = [];
-  let cur = idx;
-  while (cur >= 0) {
-    chain.push(cur);
-    cur = joints[cur].parentIndex;
-  }
-  const acc = new Float32Array([0, 0, 0, 1]);
-  const tmp = new Float32Array(4);
-  for (let i = chain.length - 1; i >= 0; i--) {
-    quatMultiply(acc, joints[chain[i]].restLocalRot, tmp);
-    quatNormalize(tmp, acc);
-  }
-  return [acc[0], acc[1], acc[2], acc[3]];
-}
-
 function appendChildJoint(
   joints: JointDef[],
   name: string,
@@ -98,7 +82,7 @@ function appendChildJoint(
       ibm[2] * worldPos[0] + ibm[6] * worldPos[1] + ibm[10] * worldPos[2] + ibm[14],
     ];
     // Counter-rotate by parent world rotation so auxiliary child bone remains world-aligned
-    const pWorldRot = computeWorldRotation(joints, parentIndex);
+    const pWorldRot = restWorldRotation(joints, parentIndex);
     const invParentRot = quatConjugate(pWorldRot);
     restLocalRot = [invParentRot[0], invParentRot[1], invParentRot[2], invParentRot[3]];
   }
@@ -388,6 +372,13 @@ export function synthesizeExportRigProfile(
         );
       }
     }
+  }
+
+  // VRM collider offsets are bone-local; the values above are authored in world axes.
+  for (const collider of colliders) {
+    const idx = joints.findIndex((j) => j.name === collider.jointName);
+    collider.offset = worldVecToRestLocal(joints, idx, collider.offset);
+    if (collider.tail) collider.tail = worldVecToRestLocal(joints, idx, collider.tail);
   }
 
   return {

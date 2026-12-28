@@ -213,7 +213,6 @@ export function applyProportionsAndBake(
   // 1. Extract original world positions & orientations from source joints
   const origWorldMats = composeWorldMatrices(bundle.joints);
   const origWorldPos = new Float32Array(jointCount * 3);
-  const origWorldQuats = new Float32Array(jointCount * 4);
   const origWorldInvQuats = new Float32Array(jointCount * 4);
   const qTmp = new Float32Array(4);
 
@@ -225,7 +224,6 @@ export function applyProportionsAndBake(
     origWorldPos[pOff + 2] = origWorldMats[mOff + 14];
 
     mat4ToQuat(origWorldMats, mOff, qTmp);
-    origWorldQuats.set(qTmp, j * 4);
     quatConjugate(qTmp, origWorldInvQuats.subarray(j * 4, j * 4 + 4));
   }
 
@@ -299,8 +297,6 @@ export function applyProportionsAndBake(
   // 4. Deform rest vertex positions via blended bone-local affine scaling
   const newPos = new Float32Array(vertCount * 3);
   const vertScaleAccum = new Float32Array(vertCount * 3);
-  const boneLocalScratch = new Float32Array(3);
-  const worldScaledScratch = new Float32Array(3);
 
   for (let v = 0; v < vertCount; v++) {
     const v3 = v * 3;
@@ -324,7 +320,6 @@ export function applyProportionsAndBake(
       if (ji >= jointCount) continue;
 
       const j3 = ji * 3;
-      const j4 = ji * 4;
       wSum += w;
 
       const dx = vx - origWorldPos[j3];
@@ -338,28 +333,10 @@ export function applyProportionsAndBake(
       syAccum += sy * w;
       szAccum += sz * w;
 
-      // Fast path when joint world rotation is identity
-      const qx = origWorldQuats[j4];
-      const qy = origWorldQuats[j4 + 1];
-      const qz = origWorldQuats[j4 + 2];
-      const qw = origWorldQuats[j4 + 3];
-      if (Math.abs(qx) < 1e-6 && Math.abs(qy) < 1e-6 && Math.abs(qz) < 1e-6 && Math.abs(Math.abs(qw) - 1) < 1e-6) {
-        accumX += (newWorldPos[j3] + dx * sx) * w;
-        accumY += (newWorldPos[j3 + 1] + dy * sy) * w;
-        accumZ += (newWorldPos[j3 + 2] + dz * sz) * w;
-      } else {
-        deltaScratch[0] = dx;
-        deltaScratch[1] = dy;
-        deltaScratch[2] = dz;
-        quatRotateVec3(origWorldInvQuats.subarray(j4, j4 + 4), deltaScratch, boneLocalScratch);
-        boneLocalScratch[0] *= sx;
-        boneLocalScratch[1] *= sy;
-        boneLocalScratch[2] *= sz;
-        quatRotateVec3(origWorldQuats.subarray(j4, j4 + 4), boneLocalScratch, worldScaledScratch);
-        accumX += (newWorldPos[j3] + worldScaledScratch[0]) * w;
-        accumY += (newWorldPos[j3 + 1] + worldScaledScratch[1]) * w;
-        accumZ += (newWorldPos[j3 + 2] + worldScaledScratch[2]) * w;
-      }
+      // Proportion scales are defined in world axes, whatever the bone's rest orientation.
+      accumX += (newWorldPos[j3] + dx * sx) * w;
+      accumY += (newWorldPos[j3 + 1] + dy * sy) * w;
+      accumZ += (newWorldPos[j3 + 2] + dz * sz) * w;
     }
 
     if (wSum > WEIGHT_EPS) {
