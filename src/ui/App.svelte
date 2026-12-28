@@ -206,6 +206,8 @@
   }
 
   function handleUndo(): void {
+    // Mid-drag, this would pop the previous command and strand the drag without an undo entry.
+    if (dragGuard.isDragging()) return;
     const prev = history.undo();
     if (!prev) return;
     historyTick++;
@@ -216,6 +218,8 @@
   }
 
   function handleRedo(): void {
+    // Mid-drag, this would pop the previous command and strand the drag without an undo entry.
+    if (dragGuard.isDragging()) return;
     const next = history.redo();
     if (!next) return;
     historyTick++;
