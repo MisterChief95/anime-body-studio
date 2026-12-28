@@ -305,11 +305,49 @@ export interface MaterialPalette {
   faceNormalTransfer: number;
 }
 
+export interface AnatomyParams {
+  bustSize: number;         // [-1..1.5], 0 = neutral
+  bustLift: number;         // [-1..1], 0 = neutral
+  bustSpacing: number;      // [-1..1], 0 = neutral
+  underbustCrease: number;  // [0..1], 0.5 = default
+  waistTaper: number;       // [-1..1], 0 = neutral
+  gluteVolume: number;      // [-1..1], 0 = neutral
+  thighFullness: number;    // [-1..1], 0 = neutral
+  calfDefinition: number;   // [-1..1], 0 = neutral
+  upperArmTone: number;     // [-1..1], 0 = neutral
+  forearmTone: number;      // [-1..1], 0 = neutral
+}
+
+export interface SymmetrySettings {
+  body: boolean;
+  face: boolean;
+  hair: boolean;
+  clothing: boolean;
+}
+
+export const SCULPT_BRUSH_MODES = ['inflate', 'grab', 'smooth', 'flatten'] as const;
+export type SculptBrushMode = (typeof SCULPT_BRUSH_MODES)[number];
+export type SparseSculptDelta = [number, number, number, number]; // [vertIdx, dx, dy, dz]
+
+export interface SculptParams {
+  /** Per-vertex local displacements on base quad corners. */
+  deltas: SparseSculptDelta[];
+}
+
+export interface PoseIkState {
+  enabled: boolean;
+  handLTarget: Vec3Tuple;
+  handRTarget: Vec3Tuple;
+  eyeAimEnabled: boolean;
+  eyeAimTarget: Vec3Tuple;
+}
+
 export interface PosePreviewState {
   enabled: boolean;
   skinningMode: SkinningMode;
   clipName: 'idle' | 'wave' | 'squat';
   timeSec: number;
+  ik?: PoseIkState;
 }
 
 export interface ExportSettings {
@@ -329,8 +367,12 @@ export interface CharacterRecipe {
     eyePivotOffset: Vec3Tuple;
   };
   proportions: ProportionParams;
+  anatomy: AnatomyParams;
   face: FaceParams;
   hair: HairParams;
+  symmetry: SymmetrySettings;
+  sculpt: SculptParams;
+  subdivLevel: 0 | 1 | 2;
   materials: MaterialPalette;
   pose: PosePreviewState;
   export: ExportSettings;
