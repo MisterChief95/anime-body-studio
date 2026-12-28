@@ -17,7 +17,6 @@
     type HairPresetId,
     type HairProfileType,
     type HairTipMode,
-    type MaterialPalette,
     type OcclusionMode,
     type OutfitPresetId,
     type OutlinePackingMode,

@@ -50,10 +50,9 @@ anime-body-studio/
 │   └── ARCHITECTURE.md
 ├── assets/
 │   └── archetypes/
-│       └── placeholder_v1/
-│           └── 1.0.0/             # Archived immutable releases (never overwrite; needed for migration)
-│               ├── archetype.arch.json
-│               └── archetype.arch.bin
+│       └── <id>/<version>/        # Archived immutable releases (never overwrite; needed for migration)
+│           ├── archetype.arch.json
+│           └── archetype.arch.bin
 ├── src/
 │   ├── core/                      # 0 npm dependencies, 0 DOM/WebGPU/Three.js imports
 │   │   ├── types.ts               # Shared SoA structs, enums, recipe, worker protocol
@@ -75,7 +74,6 @@ anime-body-studio/
 │   │   ├── archetypes/
 │   │   │   ├── ArchetypeFormat.ts # .arch.json + .arch.bin schema, binary reader/writer
 │   │   │   ├── ArchetypeLoader.ts # Loads .arch into QuadMesh + Skeleton + validates invariants
-│   │   │   └── PlaceholderBuilder.ts # Builds crude skinned, tagged, symmetric quad placeholder
 │   │   ├── rig/
 │   │   │   ├── Skeleton.ts        # Separated affine scale + rigid joint retarget -> scale-free bake + A->T bake
 │   │   │   ├── Skinning.ts        # LBS (default game preview) + DQS toggle + test animation pose evaluator
@@ -202,10 +200,10 @@ This single table is shared identically by the WebGPU viewport, morph target eva
 
 ## 7. Phased Roadmap (De-Risked Execution Order)
 
-* **Milestone 0 — Base Mesh Asset (Parallel Track):** Model, UV, weight, and tag the production anime base quad mesh in Blender (Body budget: **6k–14k tris**) exported via `export_archetype.py`. Unblocked immediately by a crude skinned, tagged, symmetric quad placeholder archetype in `assets/archetypes/placeholder_v1/1.0.0/`.
+* **Milestone 0 — Base Mesh Asset (Parallel Track):** Model, UV, weight, and tag the production anime base quad mesh in Blender (Body budget: **6k–14k tris**) exported via `export_archetype.py`. Until then, tests use a synthetic quad placeholder built by `tests/fixtures/TestArchetypeBuilder.ts`; no archetype is checked in.
 * **Milestone 1 — Vertical Slice (Start Here):**
-  1. Custom `.arch` format + `tools/blender/export_archetype.py` + checked-in crude skinned, tagged, symmetric quad placeholder.
-  2. `src/core/math/`, `QuadMesh`, `ArchetypeLoader`, `RenderVertexTable`, `Normals` (tangent-space oct outlines), `Triangulate`, and strict Vitest invariant suite (including `heVert[mirrorBaseHe[h]] === mirrorVert[heVert[nextHe(h)]]`).
+  1. Custom `.arch` format + `tools/blender/export_archetype.py` + a synthetic skinned, tagged, symmetric quad test fixture.
+  2. `src/core/math/`, `QuadMesh`, `ArchetypeLoader`, `RenderVertexTable`, `Normals` (tangent-space oct outlines), `Triangulate`, and strict `node:test` invariant suite (including `heVert[mirrorBaseHe[h]] === mirrorVert[heVert[nextHe(h)]]`).
   3. Pure binary `GltfPacker` (`.glb`, scale-free baked skeleton, `TEXCOORD_1/2` outlines) + glTF structural/animation round-trip validation & `octY` V-flip check.
   4. `CoreWorker` (2–3 recycled buffer pool + latest-message coalescing), 5 proportion sliders (height, leg length, shoulder width, hip width, head scale), drag-coalesced undo/redo, JSON recipe save/load, Three.js WebGPU/TSL toon+outline viewport, and thin Svelte 5 UI.
 * **Milestone 2 — Face, Eyes, Expressions, Palettes & Basic VRM 1.0:** Face shape controls, adjustable behind-iris `eyePivotOffset`, eyelids/lashes/brows/mouth interior, tangent-space expression morphs, material color/ramp editor, and basic **VRM 1.0** export (`VRMC_vrm` + expressions + MToon) for immediate viewer validation.
