@@ -1,6 +1,7 @@
 """Fit Blender Studio's CC0 stylized female base mesh to docs/references/body_turnaround.jpg.
 
-Only vertex positions change: quads, vertex order, UVs and face sets are kept.
+Quads, UVs and face sets are kept. Vertices only move, except on the bust, where a round
+edge loop is inset around each breast.
 Run inside Blender 5.1+, from a saved or empty scene. The source body and eyes are appended
 from the bundle (download "Human Base Meshes" from blender.org/download/demo-files and
 unzip it under `assets/`) if the scene does not already hold them. The result is written to
@@ -15,7 +16,9 @@ import glob
 import os
 import sys
 
+import bmesh
 import bpy
+import mathutils
 import numpy as np
 
 SOURCE = "GEO-body_female_stylized"
@@ -305,12 +308,113 @@ def make(name, source, coords):
     obj.matrix_world.identity()
     obj.location = (0, 0, 0)
     obj.data.vertices.foreach_set("co", coords.astype(np.float32).ravel())
+    obj.data.polygons.foreach_set("use_smooth", np.ones(len(obj.data.polygons), dtype=bool))
     obj.data.update()
     bpy.context.scene.collection.objects.link(obj)
     obj.hide_render = False
     source.hide_render = True
     source.hide_set(True)
     return obj
+
+
+# Bust, per side (mirrored), read from the front and side of the sheet. Metres.
+BUST_X, BUST_Z = 0.064, 1.154
+BUST_HALF_WIDTH, BUST_ABOVE, BUST_BELOW = 0.053, 0.062, 0.047  # a teardrop: longer above
+BUST_APEX_Y = -0.157
+BUST_SPLAY = 0.22  # how far each dome points away from the midline
+
+
+def bust_radius(x, z):
+    """1 on the outline of either breast, below 1 inside it."""
+    height = np.where(z > BUST_Z, BUST_ABOVE, BUST_BELOW)
+    return np.hypot((np.abs(x) - BUST_X) / BUST_HALF_WIDTH, (z - BUST_Z) / height)
+
+
+def onto_outline(vert, radius):
+    """Slide a vertex in the front plane until it sits at `radius` around its breast."""
+    side = 1.0 if vert.co.x > 0 else -1.0
+    centre = np.array((side * BUST_X, BUST_Z))
+    offset = np.array((vert.co.x, vert.co.z)) - centre
+    offset *= radius / max(float(bust_radius(vert.co.x, vert.co.z)), 1e-6)
+    vert.co.x, vert.co.z = centre + offset
+
+
+def rebuild_bust(obj):
+    """Give each breast a round edge loop, then shape two separate domes on the chest wall."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.normal_update()
+    faces = []
+    for face in bm.faces:
+        c = face.calc_center_median()
+        if face.normal.y < -0.35 and abs(c.x) > 0.008 and bust_radius(c.x, c.z) < 1.0:
+            faces.append(face)
+    ring = bmesh.ops.inset_region(bm, faces=faces, thickness=0.006, use_even_offset=True)["faces"]
+
+    inner = set(faces)
+    disc = inner | set(ring)
+    disc_verts = {v for f in disc for v in f.verts}
+    inner_verts = {v for f in inner for v in f.verts}
+    outer = [v for v in disc_verts if any(f not in disc for f in v.link_faces)]
+    loop = [v for v in inner_verts if any(f not in inner for f in v.link_faces)]
+    fixed = set(outer) | set(loop)
+    for v in outer:
+        onto_outline(v, 1.04)
+    for v in loop:
+        onto_outline(v, 0.86)
+
+    # Even out the grid inside each loop and the faces just outside it.
+    around = {e.other_vert(v) for v in outer for e in v.link_edges} - disc_verts
+    around = [v for v in around if abs(v.co.x) > 1e-4]
+    movable = [v for v in disc_verts if v not in fixed] + around
+    for _ in range(60):
+        moves = []
+        for v in movable:
+            nb = [e.other_vert(v).co for e in v.link_edges]
+            moves.append((sum(n.x for n in nb) / len(nb), sum(n.z for n in nb) / len(nb)))
+        for v, (x, z) in zip(movable, moves):
+            v.co.x, v.co.z = x, z
+
+    # Chest wall: the depth the surrounding surface would have without any breast.
+    wall = [v for v in disc_verts if v not in set(outer)]
+    for _ in range(400):
+        depths = [sum(e.other_vert(v).co.y for e in v.link_edges) / len(v.link_edges) for v in wall]
+        for v, y in zip(wall, depths):
+            v.co.y = y
+
+    apex_wall = float(np.mean([v.co.y for v in wall if bust_radius(v.co.x, v.co.z) < 0.3]))
+    projection = apex_wall - BUST_APEX_Y
+    for v in wall:
+        r = float(bust_radius(v.co.x, v.co.z))
+        # A long soft slope above, a tighter fold underneath.
+        under = min(1.0, max(0.0, (BUST_Z - v.co.z) / BUST_BELOW + 0.5))
+        lift = projection * max(0.0, 1.0 - r * r) ** (1.5 - 0.6 * under)
+        v.co.y -= lift
+        v.co.x += BUST_SPLAY * lift * (1.0 if v.co.x > 0 else -1.0)
+
+    # Taubin smoothing over each breast and its surroundings; less under it, to keep the fold.
+    region = {v: 1.0 for v in disc_verts | set(around)}
+    for _ in range(2):
+        for v in list(region):
+            for e in v.link_edges:
+                region.setdefault(e.other_vert(v), 0.5)
+    for _ in range(14):
+        for amount in (0.5, -0.53):
+            moves = []
+            for v, weight in region.items():
+                nb = [e.other_vert(v).co for e in v.link_edges]
+                avg = sum(nb, mathutils.Vector()) / len(nb)
+                fold = 0.3 if v.co.z < BUST_Z - 0.6 * BUST_BELOW else 1.0
+                moves.append((v, (avg - v.co) * (amount * weight * fold)))
+            for v, step in moves:
+                v.co += step
+    for v in bm.verts:
+        if abs(v.co.x) < 1e-5:
+            v.co.x = 0.0
+
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
 
 
 def world_coords(obj):
@@ -379,7 +483,7 @@ def main():
     hips = ramp(0.72, 0.78, z) * (1 - ramp(0.98, 1.05, z)) * ramp(0.06, 0.11, x) * (1 - limbs)
     result = relax(result, edges, degree, hips, 60)
     result[np.abs(co[:, 0]) < 1e-5, 0] = 0.0
-    make("ABS_Body", body, result)
+    rebuild_bust(make("ABS_Body", body, result))
 
     for eye_name, short in zip(EYES, ("ABS_Eye.L", "ABS_Eye.R")):
         eye = bpy.data.objects[eye_name]
