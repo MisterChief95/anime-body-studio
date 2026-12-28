@@ -5,6 +5,7 @@ import type {
   CharacterRecipe,
   ClothingParams,
   FaceShapeParams,
+  HairBoneChainDef,
   HairParams,
   ProportionParams,
   QuadMesh,
@@ -159,12 +160,17 @@ function sameHairParams(a: HairParams | null, b: HairParams): boolean {
     a.strandWidth === b.strandWidth &&
     a.strandCount === b.strandCount &&
     a.scalpOffset === b.scalpOffset &&
-    a.mirrorSymmetry === b.mirrorSymmetry
+    a.mirrorSymmetry === b.mirrorSymmetry &&
+    a.tieHeight === b.tieHeight &&
+    a.tieSpread === b.tieSpread &&
+    a.braidSegments === b.braidSegments &&
+    a.bunSize === b.bunSize &&
+    a.tensionRidges === b.tensionRidges
   );
 }
 
 function getHairTopologySignature(h: HairParams): string {
-  return `${h.preset}|${h.profile}|${h.tipMode}|${h.strandCount}|${h.mirrorSymmetry ? 1 : 0}`;
+  return `${h.preset}|${h.profile}|${h.tipMode}|${h.strandCount}|${h.mirrorSymmetry ? 1 : 0}|${h.braidSegments}`;
 }
 
 function getClothingTopologySignature(c: ClothingParams): string {
@@ -206,6 +212,11 @@ function cloneHairParams(h: HairParams): HairParams {
     strandCount: h.strandCount,
     scalpOffset: h.scalpOffset,
     mirrorSymmetry: h.mirrorSymmetry,
+    tieHeight: h.tieHeight,
+    tieSpread: h.tieSpread,
+    braidSegments: h.braidSegments,
+    bunSize: h.bunSize,
+    tensionRidges: h.tensionRidges,
   };
 }
 
@@ -360,6 +371,10 @@ export class CharacterStack {
 
   getLastBakedRest(): BakedCharacterRest | null {
     return this.bakedRest;
+  }
+
+  getLastHairBoneChains(): HairBoneChainDef[] {
+    return this.hairCache ? this.hairCache.boneChains : [];
   }
 
   private buildTopoCacheForMesh(mesh: QuadMesh): BakedTopologyCache {

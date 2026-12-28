@@ -264,6 +264,12 @@ export const HAIR_PRESETS = [
   'long_straight',
   'side_swept',
   'spiky',
+  'ponytail',
+  'twintails',
+  'twin_braids',
+  'single_braid',
+  'twin_buns',
+  'high_bun',
 ] as const;
 export type HairPresetId = (typeof HAIR_PRESETS)[number];
 
@@ -278,6 +284,21 @@ export type HairProfileType = (typeof HAIR_PROFILES)[number];
 export const HAIR_TIP_MODES = ['blunt', 'pointed'] as const;
 export type HairTipMode = (typeof HAIR_TIP_MODES)[number];
 
+export interface HairBoneChainNode {
+  name: string;
+  worldPos: Vec3Tuple;
+  hitRadius: number;
+}
+
+export interface HairBoneChainDef {
+  chainName: string;
+  parentJointName: string;
+  stiffness: number;
+  dragForce: number;
+  gravityPower: number;
+  nodes: HairBoneChainNode[];
+}
+
 export interface HairParams {
   preset: HairPresetId;
   profile: HairProfileType;
@@ -289,6 +310,11 @@ export interface HairParams {
   strandCount: number;     // integer [8..48], default 20
   scalpOffset: number;     // meters [0.002..0.025], default 0.008
   mirrorSymmetry: boolean; // default true
+  tieHeight: number;       // [-1..1], default 0.2
+  tieSpread: number;       // [0.3..1.6], default 1.0
+  braidSegments: number;   // integer [6..24], default 12
+  bunSize: number;         // [0.5..1.6], default 1.0
+  tensionRidges: number;   // [0..1], default 0.45
 }
 
 export const OUTFIT_PRESETS = [

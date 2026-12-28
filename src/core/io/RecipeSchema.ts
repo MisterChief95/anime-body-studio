@@ -80,6 +80,11 @@ export const HAIR_BOUNDS = {
   strandWidth: { min: 0.5, max: 1.8 },
   strandCount: { min: 8, max: 48 },
   scalpOffset: { min: 0.002, max: 0.025 },
+  tieHeight: { min: -1.0, max: 1.0 },
+  tieSpread: { min: 0.3, max: 1.6 },
+  braidSegments: { min: 6, max: 24 },
+  bunSize: { min: 0.5, max: 1.6 },
+  tensionRidges: { min: 0.0, max: 1.0 },
 } as const;
 
 export const ANATOMY_BOUNDS = {
@@ -215,6 +220,11 @@ export function createDefaultHairParams(): HairParams {
     strandCount: 20,
     scalpOffset: 0.008,
     mirrorSymmetry: true,
+    tieHeight: 0.2,
+    tieSpread: 1.0,
+    braidSegments: 12,
+    bunSize: 1.0,
+    tensionRidges: 0.45,
   };
 }
 
@@ -465,6 +475,11 @@ export function cloneRecipe(recipe: CharacterRecipe): CharacterRecipe {
       strandCount: recipe.hair.strandCount,
       scalpOffset: recipe.hair.scalpOffset,
       mirrorSymmetry: recipe.hair.mirrorSymmetry,
+      tieHeight: recipe.hair.tieHeight,
+      tieSpread: recipe.hair.tieSpread,
+      braidSegments: recipe.hair.braidSegments,
+      bunSize: recipe.hair.bunSize,
+      tensionRidges: recipe.hair.tensionRidges,
     },
     clothing: {
       outfitPreset: recipe.clothing.outfitPreset,
@@ -816,6 +831,44 @@ export function validateRecipe(value: unknown): CharacterRecipe {
         value.hair.mirrorSymmetry === undefined
           ? dHair.mirrorSymmetry
           : assertBoolean(value.hair.mirrorSymmetry, 'hair.mirrorSymmetry'),
+      tieHeight: assertBoundedNumber(
+        value.hair.tieHeight ?? dHair.tieHeight,
+        'hair.tieHeight',
+        HAIR_BOUNDS.tieHeight.min,
+        HAIR_BOUNDS.tieHeight.max,
+      ),
+      tieSpread: assertBoundedNumber(
+        value.hair.tieSpread ?? dHair.tieSpread,
+        'hair.tieSpread',
+        HAIR_BOUNDS.tieSpread.min,
+        HAIR_BOUNDS.tieSpread.max,
+      ),
+      braidSegments: (() => {
+        const raw = value.hair.braidSegments ?? dHair.braidSegments;
+        if (
+          typeof raw !== 'number' ||
+          !Number.isInteger(raw) ||
+          raw < HAIR_BOUNDS.braidSegments.min ||
+          raw > HAIR_BOUNDS.braidSegments.max
+        ) {
+          throw new Error(
+            `Invalid recipe field "hair.braidSegments": expected integer in [${HAIR_BOUNDS.braidSegments.min}, ${HAIR_BOUNDS.braidSegments.max}], got ${String(raw)}`,
+          );
+        }
+        return raw;
+      })(),
+      bunSize: assertBoundedNumber(
+        value.hair.bunSize ?? dHair.bunSize,
+        'hair.bunSize',
+        HAIR_BOUNDS.bunSize.min,
+        HAIR_BOUNDS.bunSize.max,
+      ),
+      tensionRidges: assertBoundedNumber(
+        value.hair.tensionRidges ?? dHair.tensionRidges,
+        'hair.tensionRidges',
+        HAIR_BOUNDS.tensionRidges.min,
+        HAIR_BOUNDS.tensionRidges.max,
+      ),
     };
   }
 
@@ -1183,6 +1236,11 @@ export function recipesEqual(a: CharacterRecipe, b: CharacterRecipe): boolean {
     a.hair.strandCount === b.hair.strandCount &&
     a.hair.scalpOffset === b.hair.scalpOffset &&
     a.hair.mirrorSymmetry === b.hair.mirrorSymmetry &&
+    a.hair.tieHeight === b.hair.tieHeight &&
+    a.hair.tieSpread === b.hair.tieSpread &&
+    a.hair.braidSegments === b.hair.braidSegments &&
+    a.hair.bunSize === b.hair.bunSize &&
+    a.hair.tensionRidges === b.hair.tensionRidges &&
     a.clothing.outfitPreset === b.clothing.outfitPreset &&
     a.clothing.top === b.clothing.top &&
     a.clothing.bottom === b.clothing.bottom &&

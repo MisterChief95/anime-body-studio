@@ -57,7 +57,18 @@
   type AnatomyKey = keyof AnatomyParams;
   type SymmetryLayer = keyof SymmetrySettings;
   type FaceShapeKey = keyof FaceShapeParams;
-  type HairSliderKey = 'length' | 'volume' | 'bangsLength' | 'strandWidth' | 'strandCount' | 'scalpOffset';
+  type HairSliderKey =
+    | 'length'
+    | 'volume'
+    | 'bangsLength'
+    | 'strandWidth'
+    | 'strandCount'
+    | 'scalpOffset'
+    | 'tieHeight'
+    | 'tieSpread'
+    | 'braidSegments'
+    | 'bunSize'
+    | 'tensionRidges';
   type ClothingSliderKey = 'skirtLength' | 'skirtFlare' | 'pleatCount' | 'pleatDepth' | 'fabricOffset';
   type RampKey = 'shadeShift' | 'shadeToony' | 'rimIntensity' | 'faceNormalTransfer';
 
@@ -98,6 +109,11 @@
     { key: 'strandWidth', label: 'Strand Width', min: HAIR_BOUNDS.strandWidth.min, max: HAIR_BOUNDS.strandWidth.max, step: 0.02 },
     { key: 'strandCount', label: 'Strand Count', min: HAIR_BOUNDS.strandCount.min, max: HAIR_BOUNDS.strandCount.max, step: 1 },
     { key: 'scalpOffset', label: 'Scalp Offset', min: HAIR_BOUNDS.scalpOffset.min, max: HAIR_BOUNDS.scalpOffset.max, step: 0.001 },
+    { key: 'tieHeight', label: 'Tie Height', min: HAIR_BOUNDS.tieHeight.min, max: HAIR_BOUNDS.tieHeight.max, step: 0.02 },
+    { key: 'tieSpread', label: 'Tie Spread', min: HAIR_BOUNDS.tieSpread.min, max: HAIR_BOUNDS.tieSpread.max, step: 0.02 },
+    { key: 'braidSegments', label: 'Braid Segments', min: HAIR_BOUNDS.braidSegments.min, max: HAIR_BOUNDS.braidSegments.max, step: 1 },
+    { key: 'bunSize', label: 'Bun Size', min: HAIR_BOUNDS.bunSize.min, max: HAIR_BOUNDS.bunSize.max, step: 0.02 },
+    { key: 'tensionRidges', label: 'Tension Ridges', min: HAIR_BOUNDS.tensionRidges.min, max: HAIR_BOUNDS.tensionRidges.max, step: 0.02 },
   ];
 
   const PROPORTION_SLIDERS: Array<{ key: ProportionKey; label: string; min: number; max: number }> = [
@@ -366,7 +382,8 @@
 
   function handleHairSliderInput(key: HairSliderKey, label: string, value: number): void {
     const next = cloneRecipe(recipe);
-    next.hair[key] = key === 'strandCount' ? Math.round(value) : value;
+    next.hair[key] =
+      key === 'strandCount' || key === 'braidSegments' ? Math.round(value) : value;
     if (dragGuard.isDragging()) {
       dragGuard.moveDrag(next);
       recipe = history.getCurrent();
@@ -1152,11 +1169,11 @@
             <div class="slider-label-row">
               <span>{item.label}</span>
               <span class="slider-value">
-                {item.key === 'strandCount'
-                  ? recipe.hair.strandCount
+                {item.key === 'strandCount' || item.key === 'braidSegments'
+                  ? recipe.hair[item.key]
                   : item.key === 'scalpOffset'
                     ? `${(recipe.hair.scalpOffset * 1000).toFixed(1)} mm`
-                    : `${recipe.hair[item.key].toFixed(2)}×`}
+                    : `${recipe.hair[item.key].toFixed(2)}`}
               </span>
             </div>
             <input

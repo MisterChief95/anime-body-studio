@@ -2,6 +2,7 @@ import {
   MaterialSlot,
   VertFlag,
   ZoneId,
+  type HairBoneChainDef,
   type HairParams,
   type HairProfileType,
   type JointDef,
@@ -11,6 +12,9 @@ import {
 import { computeHeadFaceBounds, type HeadFaceBounds } from '../face/FaceMorphs.ts';
 import { octEncode } from '../mesh/Normals.ts';
 import { buildBishopFrames, sampleCatmullRom } from './BishopFrame.ts';
+import { appendQuadBraid } from './HairBraids.ts';
+import { appendLoftedBun, appendPonytailCluster } from './HairUpdos.ts';
+import { appendPulledBackScalpDome } from './ScalpFlowDome.ts';
 
 export interface HairGeometryOutput {
   vertCount: number;
@@ -29,6 +33,8 @@ export interface HairGeometryOutput {
   boneWeights: Float32Array;
   materialSlots: Float32Array;
   triangleMaterials: Uint8Array;
+  /** Clustered spring-bone chains generated for M7 VRMC_springBone export. */
+  boneChains: HairBoneChainDef[];
 }
 
 interface StrandSpec {
@@ -468,6 +474,7 @@ function sweepStrand(
 function finalizeHairAttributes(
   acc: HairMeshAccumulator,
   flipOutlineV: boolean,
+  boneChains: HairBoneChainDef[],
 ): HairGeometryOutput {
   const vertCount = acc.vertCount;
   const positions = new Float32Array(acc.positions);
@@ -633,11 +640,86 @@ function finalizeHairAttributes(
     boneWeights,
     materialSlots,
     triangleMaterials,
+    boneChains,
   };
 }
 
+function buildFrontBangsOnly(bounds: HeadFaceBounds, hair: HairParams): StrandSpec[] {
+  const { centerZ, halfWidth, height, depth } = bounds;
+  const rx = halfWidth * (1.03 + (hair.volume - 1) * 0.16);
+  const rz = depth * 0.52 * (1.03 + (hair.volume - 1) * 0.16);
+  const crownY = bounds.maxY + 0.008;
+  const baseWidth = Math.max(0.014, halfWidth * 0.25) * hair.strandWidth;
+  const baseThick = baseWidth * 0.4;
+  const bangsDrop = height * 0.40 * hair.bangsLength;
+  const bangsPairs = Math.max(1, Math.min(3, Math.round(hair.strandCount * 0.12)));
+
+  const specs: StrandSpec[] = [
+    {
+      controlPoints: [
+        [0, crownY - height * 0.05, centerZ + rz * 0.56],
+        [0, bounds.maxY - bangsDrop * 0.30, centerZ + rz * 0.98],
+        [0, bounds.maxY - bangsDrop * 0.72, centerZ + rz * 1.04],
+        [0, bounds.maxY - bangsDrop * 1.02, centerZ + rz * 0.96],
+      ],
+      initialNormal: [0, 0.2, 1],
+      width: baseWidth * 0.9,
+      thickness: baseThick * 0.85,
+      segments: 6,
+      outlineScale: 0.92,
+    },
+  ];
+
+  for (let i = 0; i < bangsPairs; i++) {
+    const f = (i + 1) / (bangsPairs + 0.5);
+    const angle = f * 0.76;
+    const x0 = Math.sin(angle) * rx * 0.72;
+    const z0 = centerZ + Math.cos(angle) * rz * 0.60;
+    const lock: StrandSpec = {
+      controlPoints: [
+        [x0 * 0.86, crownY - height * 0.07, z0],
+        [x0 * 1.02, bounds.maxY - bangsDrop * 0.35, centerZ + Math.cos(angle) * rz * 0.97],
+        [x0 * 1.08, bounds.maxY - bangsDrop * 0.76, centerZ + Math.cos(angle) * rz * 1.03],
+        [x0 * 1.04, bounds.maxY - bangsDrop * (1.0 + f * 0.15), centerZ + Math.cos(angle) * rz * 0.95],
+      ],
+      initialNormal: [Math.sin(angle), 0.15, Math.cos(angle)],
+      width: baseWidth * (0.85 - f * 0.1),
+      thickness: baseThick * 0.85,
+      segments: 6,
+      outlineScale: 0.92,
+    };
+    specs.push(lock);
+    specs.push(mirrorStrandX(lock));
+  }
+  return specs;
+}
+
+function buildBasicClusterChains(bounds: HeadFaceBounds, hair: HairParams): HairBoneChainDef[] {
+  const drop = (hair.preset === 'long_straight' ? bounds.height * 2.0 : bounds.height * 0.85) * hair.length;
+  const backZ = bounds.centerZ - bounds.depth * 0.52;
+  const sideX = bounds.halfWidth * 1.05;
+  const makeChain = (name: string, x: number, z: number): HairBoneChainDef => ({
+    chainName: name,
+    parentJointName: 'Head',
+    stiffness: 0.65,
+    dragForce: 0.4,
+    gravityPower: 0.4,
+    nodes: [0, 1, 2, 3].map((i) => ({
+      name: `${name}_${i}`,
+      worldPos: [x, bounds.maxY - (i / 3) * drop * 0.9, z],
+      hitRadius: 0.025,
+    })),
+  });
+  return [
+    makeChain('HairBack_C', 0, backZ),
+    makeChain('HairSide_L', sideX, bounds.centerZ),
+    makeChain('HairSide_R', -sideX, bounds.centerZ),
+  ];
+}
+
 /**
- * Generates basic anime hair (head-bound scalp cap + Bishop-frame 3D spline strands).
+ * Generates anime hair (both M3 spline-strand presets and M6 pulled-back flow-dome
+ * ponytails, twintails, interlocking quad braids, and lofted buns).
  * Returns `null` when `hair.preset === 'none'`.
  */
 export function generateBasicHair(
@@ -654,14 +736,231 @@ export function generateBasicHair(
   const headJointIdx = findJointIndex(joints, /^head$/i, 0);
   const chestJointIdx = findJointIndex(joints, /^(chest|upper_?chest|neck|spine)$/i, headJointIdx);
   const acc = new HairMeshAccumulator();
-
-  buildScalpCap(acc, bodyMesh, bounds, headJointIdx, hair.scalpOffset);
-
   const profilePts = getHairProfilePoints(hair.profile);
-  const strands = buildPresetStrands(bounds, hair);
-  for (const strand of strands) {
-    sweepStrand(acc, strand, profilePts, hair.tipMode, bounds, headJointIdx, chestJointIdx);
+  const boneChains: HairBoneChainDef[] = [];
+
+  const isAdvanced =
+    hair.preset === 'ponytail' ||
+    hair.preset === 'twintails' ||
+    hair.preset === 'twin_braids' ||
+    hair.preset === 'single_braid' ||
+    hair.preset === 'twin_buns' ||
+    hair.preset === 'high_bun';
+
+  if (!isAdvanced) {
+    buildScalpCap(acc, bodyMesh, bounds, headJointIdx, hair.scalpOffset);
+    const strands = buildPresetStrands(bounds, hair);
+    for (const strand of strands) {
+      sweepStrand(acc, strand, profilePts, hair.tipMode, bounds, headJointIdx, chestJointIdx);
+    }
+    boneChains.push(...buildBasicClusterChains(bounds, hair));
+    return finalizeHairAttributes(acc, flipOutlineV, boneChains);
   }
 
-  return finalizeHairAttributes(acc, flipOutlineV);
+  // Advanced M6 presets: pulled-back flow-field scalp dome + bangs + updos/braids
+  const rx = bounds.halfWidth * 1.03 + hair.scalpOffset;
+  const rz = bounds.depth * 0.52 + hair.scalpOffset;
+  const tieY = bounds.centerY + bounds.height * (0.14 + hair.tieHeight * 0.24);
+  const spreadX = rx * Math.min(1.08, Math.max(0.32, 0.78 * hair.tieSpread));
+  const strandW = Math.max(0.015, bounds.halfWidth * 0.28) * hair.strandWidth;
+  const subStrands = Math.max(3, Math.min(9, Math.round(hair.strandCount / 3)));
+
+  if (hair.preset === 'ponytail') {
+    const anchor: Vec3Tuple = [0, tieY, bounds.centerZ - rz * 0.96];
+    appendPulledBackScalpDome(acc, bounds, headJointIdx, hair.scalpOffset, [{ pos: anchor }], hair.tensionRidges);
+    for (const s of buildFrontBangsOnly(bounds, hair)) {
+      sweepStrand(acc, s, profilePts, hair.tipMode, bounds, headJointIdx, chestJointIdx);
+    }
+    boneChains.push(
+      appendPonytailCluster(
+        acc,
+        {
+          chainName: 'HairPonytail_C',
+          anchor,
+          outDir: [0, 0.18 + hair.tieHeight * 0.2, -1],
+          length: bounds.height * 1.65 * hair.length,
+          volume: hair.volume,
+          strandWidth: strandW,
+          subStrands,
+          profile: hair.profile,
+          tipMode: hair.tipMode,
+        },
+        bounds,
+        profilePts,
+        headJointIdx,
+        chestJointIdx,
+      ),
+    );
+  } else if (hair.preset === 'twintails') {
+    const anchorL: Vec3Tuple = [spreadX, tieY, bounds.centerZ - rz * 0.62];
+    const anchorR: Vec3Tuple = [-spreadX, tieY, bounds.centerZ - rz * 0.62];
+    appendPulledBackScalpDome(
+      acc,
+      bounds,
+      headJointIdx,
+      hair.scalpOffset,
+      [{ pos: anchorL }, { pos: anchorR }],
+      hair.tensionRidges,
+    );
+    for (const s of buildFrontBangsOnly(bounds, hair)) {
+      sweepStrand(acc, s, profilePts, hair.tipMode, bounds, headJointIdx, chestJointIdx);
+    }
+    const len = bounds.height * 1.55 * hair.length;
+    boneChains.push(
+      appendPonytailCluster(
+        acc,
+        {
+          chainName: 'HairTwintail_L',
+          anchor: anchorL,
+          outDir: [0.85, 0.25 + hair.tieHeight * 0.15, -0.45],
+          length: len,
+          volume: hair.volume * 0.85,
+          strandWidth: strandW * 0.85,
+          subStrands: Math.max(3, Math.min(7, subStrands)),
+          profile: hair.profile,
+          tipMode: hair.tipMode,
+        },
+        bounds,
+        profilePts,
+        headJointIdx,
+        chestJointIdx,
+      ),
+      appendPonytailCluster(
+        acc,
+        {
+          chainName: 'HairTwintail_R',
+          anchor: anchorR,
+          outDir: [-0.85, 0.25 + hair.tieHeight * 0.15, -0.45],
+          length: len,
+          volume: hair.volume * 0.85,
+          strandWidth: strandW * 0.85,
+          subStrands: Math.max(3, Math.min(7, subStrands)),
+          profile: hair.profile,
+          tipMode: hair.tipMode,
+        },
+        bounds,
+        profilePts,
+        headJointIdx,
+        chestJointIdx,
+      ),
+    );
+  } else if (hair.preset === 'twin_braids') {
+    const anchorL: Vec3Tuple = [spreadX * 0.82, bounds.centerY - bounds.height * 0.04, bounds.centerZ - rz * 0.64];
+    const anchorR: Vec3Tuple = [-spreadX * 0.82, bounds.centerY - bounds.height * 0.04, bounds.centerZ - rz * 0.64];
+    appendPulledBackScalpDome(
+      acc,
+      bounds,
+      headJointIdx,
+      hair.scalpOffset,
+      [{ pos: anchorL }, { pos: anchorR }],
+      hair.tensionRidges,
+    );
+    for (const s of buildFrontBangsOnly(bounds, hair)) {
+      sweepStrand(acc, s, profilePts, hair.tipMode, bounds, headJointIdx, chestJointIdx);
+    }
+    const drop = bounds.height * 1.45 * hair.length;
+    boneChains.push(
+      appendQuadBraid(
+        acc,
+        {
+          chainName: 'HairBraid_L',
+          controlPoints: [
+            anchorL,
+            [anchorL[0] + 0.03, anchorL[1] - drop * 0.28, anchorL[2] + 0.05],
+            [anchorL[0] + 0.025, anchorL[1] - drop * 0.65, anchorL[2] + 0.11],
+            [anchorL[0] + 0.015, anchorL[1] - drop, anchorL[2] + 0.13],
+          ],
+          initialNormal: [0.5, 0, -0.86],
+          width: strandW * 1.15,
+          segments: hair.braidSegments,
+          tipMode: hair.tipMode,
+        },
+        bounds,
+        headJointIdx,
+        chestJointIdx,
+      ),
+      appendQuadBraid(
+        acc,
+        {
+          chainName: 'HairBraid_R',
+          controlPoints: [
+            anchorR,
+            [anchorR[0] - 0.03, anchorR[1] - drop * 0.28, anchorR[2] + 0.05],
+            [anchorR[0] - 0.025, anchorR[1] - drop * 0.65, anchorR[2] + 0.11],
+            [anchorR[0] - 0.015, anchorR[1] - drop, anchorR[2] + 0.13],
+          ],
+          initialNormal: [-0.5, 0, -0.86],
+          width: strandW * 1.15,
+          segments: hair.braidSegments,
+          tipMode: hair.tipMode,
+          mirrorPhase: true,
+        },
+        bounds,
+        headJointIdx,
+        chestJointIdx,
+      ),
+    );
+  } else if (hair.preset === 'single_braid') {
+    const anchor: Vec3Tuple = [0, bounds.centerY - bounds.height * 0.05, bounds.centerZ - rz * 0.94];
+    appendPulledBackScalpDome(acc, bounds, headJointIdx, hair.scalpOffset, [{ pos: anchor }], hair.tensionRidges);
+    for (const s of buildFrontBangsOnly(bounds, hair)) {
+      sweepStrand(acc, s, profilePts, hair.tipMode, bounds, headJointIdx, chestJointIdx);
+    }
+    const drop = bounds.height * 1.75 * hair.length;
+    boneChains.push(
+      appendQuadBraid(
+        acc,
+        {
+          chainName: 'HairBraid_C',
+          controlPoints: [
+            anchor,
+            [0, anchor[1] - drop * 0.3, anchor[2] - 0.04],
+            [0, anchor[1] - drop * 0.68, anchor[2] - 0.05],
+            [0, anchor[1] - drop, anchor[2] - 0.03],
+          ],
+          initialNormal: [0, 0, -1],
+          width: strandW * 1.35,
+          segments: hair.braidSegments,
+          tipMode: hair.tipMode,
+        },
+        bounds,
+        headJointIdx,
+        chestJointIdx,
+      ),
+    );
+  } else if (hair.preset === 'twin_buns') {
+    const bunR = bounds.halfWidth * 0.44 * hair.bunSize;
+    const bx = spreadX * 0.85;
+    const by = bounds.maxY - bounds.height * 0.06 + hair.tieHeight * 0.03;
+    const bz = bounds.centerZ - rz * 0.38;
+    const anchorL: Vec3Tuple = [bx, by, bz];
+    const anchorR: Vec3Tuple = [-bx, by, bz];
+    appendPulledBackScalpDome(
+      acc,
+      bounds,
+      headJointIdx,
+      hair.scalpOffset,
+      [{ pos: anchorL }, { pos: anchorR }],
+      hair.tensionRidges,
+    );
+    for (const s of buildFrontBangsOnly(bounds, hair)) {
+      sweepStrand(acc, s, profilePts, hair.tipMode, bounds, headJointIdx, chestJointIdx);
+    }
+    boneChains.push(
+      appendLoftedBun(acc, { chainName: 'HairBun_L', center: anchorL, axis: [0.65, 0.72, -0.25], radius: bunR, twistRidges: hair.tensionRidges }, headJointIdx),
+      appendLoftedBun(acc, { chainName: 'HairBun_R', center: anchorR, axis: [-0.65, 0.72, -0.25], radius: bunR, twistRidges: hair.tensionRidges }, headJointIdx),
+    );
+  } else if (hair.preset === 'high_bun') {
+    const bunR = bounds.halfWidth * 0.56 * hair.bunSize;
+    const anchor: Vec3Tuple = [0, bounds.maxY - 0.01 + hair.tieHeight * 0.025, bounds.centerZ - rz * 0.48];
+    appendPulledBackScalpDome(acc, bounds, headJointIdx, hair.scalpOffset, [{ pos: anchor }], hair.tensionRidges);
+    for (const s of buildFrontBangsOnly(bounds, hair)) {
+      sweepStrand(acc, s, profilePts, hair.tipMode, bounds, headJointIdx, chestJointIdx);
+    }
+    boneChains.push(
+      appendLoftedBun(acc, { chainName: 'HairBun_C', center: anchor, axis: [0, 0.78, -0.62], radius: bunR, twistRidges: hair.tensionRidges }, headJointIdx),
+    );
+  }
+
+  return finalizeHairAttributes(acc, flipOutlineV, boneChains);
 }

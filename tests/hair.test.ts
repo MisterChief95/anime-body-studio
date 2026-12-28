@@ -237,6 +237,7 @@ test('RecipeSchema migrates legacy JSON without hair and validates M3 hair bound
 
   const custom = cloneRecipe(migrated);
   custom.hair = {
+    ...createDefaultHairParams(),
     preset: 'spiky',
     profile: 'diamond',
     tipMode: 'blunt',
