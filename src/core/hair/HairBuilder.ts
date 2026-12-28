@@ -232,8 +232,20 @@ function buildPresetStrands(bounds: HeadFaceBounds, hair: HairParams): StrandSpe
 
   const pushSymmetric = (s: StrandSpec) => {
     specs.push(s);
-    if (Math.abs(s.controlPoints[0][0]) > 1e-4 || !hair.mirrorSymmetry) {
-      specs.push(mirrorStrandX(s));
+    if (Math.abs(s.controlPoints[0][0]) > 1e-4) {
+      const mirrored = mirrorStrandX(s);
+      if (!hair.mirrorSymmetry) {
+        for (let i = 1; i < mirrored.controlPoints.length; i++) {
+          const p = mirrored.controlPoints[i];
+          const t = i / mirrored.controlPoints.length;
+          mirrored.controlPoints[i] = [
+            p[0] + halfWidth * 0.04 * t,
+            p[1] - height * 0.015 * t,
+            p[2],
+          ];
+        }
+      }
+      specs.push(mirrored);
     }
   };
 

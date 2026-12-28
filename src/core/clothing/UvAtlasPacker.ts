@@ -149,7 +149,9 @@ export function packUvAtlasSkyline(
 
   if (rawPlaced === null) {
     // Unlikely fallback: simple vertical shelf
-    binSize = sorted.reduce((acc, r) => acc + r.height + pad, pad * 2);
+    const maxW = sorted.reduce((m, r) => Math.max(m, r.width), 0);
+    const totalH = sorted.reduce((acc, r) => acc + r.height + pad, pad);
+    binSize = Math.max(maxW + pad * 2, totalH);
     let cy = pad;
     rawPlaced = sorted.map((r) => {
       const entry = { id: r.id, x: pad, y: cy, width: r.width, height: r.height };
