@@ -6,6 +6,7 @@ import {
   type MaterialPalette,
   type Vec3Tuple,
 } from '../types.ts';
+import type { RigProfileOutput } from '../rig/RigProfile.ts';
 import {
   mat4FromTranslationRotationScale,
   mat4Multiply,
@@ -100,6 +101,8 @@ export interface VrmExportInput {
   outlineWidthMeters?: number;
   /** Optional clothing colors for MaterialSlot.Clothing and ClothingSecondary. */
   clothingColors?: { topColor: string; bottomColor: string };
+  /** Optional export rig profile for VRMC_springBone & VRMC_node_constraint. */
+  rigProfile?: RigProfileOutput;
   vrmMeta?: VrmMetaInput;
 }
 
@@ -108,6 +111,8 @@ export interface VrmValidationResult extends GlbValidationResult {
   humanoidBoneCount: number;
   expressionPresetCount: number;
   mtoonMaterialCount: number;
+  springChainCount: number;
+  nodeConstraintCount: number;
   tPosePassed: boolean;
 }
 
@@ -420,10 +425,127 @@ export function packVrm(input: VrmExportInput): ArrayBuffer {
     },
   };
 
-  doc.gltfJson.extensionsUsed = ['VRMC_vrm', 'VRMC_materials_mtoon'];
-  doc.gltfJson.extensions = {
+  const extensionsUsed: string[] = ['VRMC_vrm', 'VRMC_materials_mtoon'];
+  const extensions: Record<string, unknown> = {
     VRMC_vrm: vrmExtension,
   };
+
+  if (input.rigProfile) {
+    const nodeIdxByName = new Map<string, number>();
+    for (let j = 0; j < input.joints.length; j++) {
+      nodeIdxByName.set(input.joints[j].name, doc.skinJointNodeIndices[j]);
+    }
+    const gltfNodes = doc.gltfJson.nodes as Array<Record<string, unknown>>;
+
+    // VRMC_node_constraint 1.0 (twist roll drivers)
+    let attachedConstraints = 0;
+    for (const tc of input.rigProfile.twistConstraints) {
+      const targetNode = nodeIdxByName.get(tc.targetJointName);
+      const sourceNode = nodeIdxByName.get(tc.sourceJointName);
+      if (targetNode === undefined || sourceNode === undefined) continue;
+      const nodeObj = gltfNodes[targetNode];
+      if (!nodeObj) continue;
+      const nodeExt = (nodeObj.extensions as Record<string, unknown> | undefined) ?? {};
+      nodeExt.VRMC_node_constraint = {
+        specVersion: '1.0',
+        constraint: {
+          roll: {
+            source: sourceNode,
+            rollAxis: tc.rollAxis,
+            weight: tc.weight,
+          },
+        },
+      };
+      nodeObj.extensions = nodeExt;
+      attachedConstraints += 1;
+    }
+    if (attachedConstraints > 0) {
+      extensionsUsed.push('VRMC_node_constraint');
+    }
+
+    // VRMC_springBone 1.0 (colliders, colliderGroups, springs)
+    if (input.rigProfile.springChains.length > 0) {
+      const colliders: Array<Record<string, unknown>> = [];
+      const groupMap = new Map<string, number[]>();
+      for (const col of input.rigProfile.colliders) {
+        const nodeIdx = nodeIdxByName.get(col.jointName);
+        if (nodeIdx === undefined) continue;
+        const cIdx = colliders.length;
+        colliders.push({
+          node: nodeIdx,
+          shape:
+            col.shape === 'capsule'
+              ? {
+                  capsule: {
+                    offset: col.offset,
+                    tail: col.tail ?? [col.offset[0], col.offset[1] - 0.2, col.offset[2]],
+                    radius: col.radius,
+                  },
+                }
+              : {
+                  sphere: {
+                    offset: col.offset,
+                    radius: col.radius,
+                  },
+                },
+        });
+        let list = groupMap.get(col.group);
+        if (!list) {
+          list = [];
+          groupMap.set(col.group, list);
+        }
+        list.push(cIdx);
+      }
+
+      const colliderGroups: Array<{ name: string; colliders: number[] }> = [];
+      const groupIdxByName = new Map<string, number>();
+      for (const [groupName, colIndices] of groupMap.entries()) {
+        groupIdxByName.set(groupName, colliderGroups.length);
+        colliderGroups.push({ name: groupName, colliders: colIndices });
+      }
+
+      const springs: Array<Record<string, unknown>> = [];
+      for (const chain of input.rigProfile.springChains) {
+        const springJoints: Array<Record<string, unknown>> = [];
+        for (const jName of chain.jointNames) {
+          const nIdx = nodeIdxByName.get(jName);
+          if (nIdx === undefined) continue;
+          springJoints.push({
+            node: nIdx,
+            hitRadius: chain.hitRadius,
+            stiffness: chain.stiffness,
+            gravityPower: chain.gravityPower,
+            gravityDir: [0, -1, 0],
+            dragForce: chain.dragForce,
+          });
+        }
+        if (springJoints.length < 2) continue;
+        const cGroups: number[] = [];
+        for (const gn of chain.colliderGroups) {
+          const gi = groupIdxByName.get(gn);
+          if (gi !== undefined) cGroups.push(gi);
+        }
+        springs.push({
+          name: chain.name,
+          joints: springJoints,
+          colliderGroups: cGroups,
+        });
+      }
+
+      if (springs.length > 0) {
+        extensionsUsed.push('VRMC_springBone');
+        extensions.VRMC_springBone = {
+          specVersion: '1.0',
+          colliders,
+          colliderGroups,
+          springs,
+        };
+      }
+    }
+  }
+
+  doc.gltfJson.extensionsUsed = extensionsUsed;
+  doc.gltfJson.extensions = extensions;
 
   return encodeGlbFromDocument(doc.gltfJson, doc.binBytes);
 }
@@ -486,6 +608,8 @@ export function validateVrm(
   let humanoidBoneCount = 0;
   let expressionPresetCount = 0;
   let mtoonMaterialCount = 0;
+  let springChainCount = 0;
+  let nodeConstraintCount = 0;
   let tPosePassed = false;
 
   let parsed: ReturnType<typeof parseGlb>;
@@ -500,6 +624,8 @@ export function validateVrm(
       humanoidBoneCount,
       expressionPresetCount,
       mtoonMaterialCount,
+      springChainCount,
+      nodeConstraintCount,
       tPosePassed,
     };
   }
@@ -527,6 +653,8 @@ export function validateVrm(
       humanoidBoneCount,
       expressionPresetCount,
       mtoonMaterialCount,
+      springChainCount,
+      nodeConstraintCount,
       tPosePassed,
     };
   }
@@ -661,6 +789,96 @@ export function validateVrm(
     }
   }
 
+  // Optional VRMC_springBone 1.0 validation
+  const springExt = json.extensions?.VRMC_springBone as
+    | {
+        specVersion?: string;
+        colliders?: Array<{ node?: number }>;
+        colliderGroups?: Array<{ name?: string; colliders?: number[] }>;
+        springs?: Array<{
+          name?: string;
+          joints?: Array<{ node?: number; hitRadius?: number; stiffness?: number; dragForce?: number; gravityPower?: number }>;
+          colliderGroups?: number[];
+        }>;
+      }
+    | undefined;
+  if (springExt) {
+    if (!extUsed.includes('VRMC_springBone')) {
+      errors.push('VRM has VRMC_springBone extension without listing it in extensionsUsed');
+    }
+    if (springExt.specVersion !== '1.0') {
+      errors.push(`VRM VRMC_springBone specVersion must be "1.0", got "${String(springExt.specVersion)}"`);
+    }
+    const cols = springExt.colliders ?? [];
+    for (let i = 0; i < cols.length; i++) {
+      const n = cols[i]?.node;
+      if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n >= nodes.length) {
+        errors.push(`VRM springBone collider[${i}] has invalid node index ${String(n)}`);
+      }
+    }
+    const groups = springExt.colliderGroups ?? [];
+    for (let i = 0; i < groups.length; i++) {
+      for (const ci of groups[i]?.colliders ?? []) {
+        if (!Number.isInteger(ci) || ci < 0 || ci >= cols.length) {
+          errors.push(`VRM springBone colliderGroup[${i}] references invalid collider ${String(ci)}`);
+        }
+      }
+    }
+    const springs = springExt.springs ?? [];
+    springChainCount = springs.length;
+    for (let i = 0; i < springs.length; i++) {
+      const sp = springs[i];
+      const joints = sp?.joints ?? [];
+      if (joints.length < 2) {
+        errors.push(`VRM springBone spring[${i}] "${sp?.name ?? ''}" must have >= 2 joints`);
+      }
+      for (let j = 0; j < joints.length; j++) {
+        const sj = joints[j];
+        if (typeof sj?.node !== 'number' || !Number.isInteger(sj.node) || sj.node < 0 || sj.node >= nodes.length) {
+          errors.push(`VRM springBone spring[${i}].joints[${j}] invalid node ${String(sj?.node)}`);
+        }
+        if (
+          !Number.isFinite(sj?.hitRadius ?? NaN) ||
+          !Number.isFinite(sj?.stiffness ?? NaN) ||
+          !Number.isFinite(sj?.dragForce ?? NaN) ||
+          !Number.isFinite(sj?.gravityPower ?? NaN)
+        ) {
+          errors.push(`VRM springBone spring[${i}].joints[${j}] contains non-finite physics value`);
+        }
+      }
+      for (const gi of sp?.colliderGroups ?? []) {
+        if (!Number.isInteger(gi) || gi < 0 || gi >= groups.length) {
+          errors.push(`VRM springBone spring[${i}] references invalid colliderGroup ${String(gi)}`);
+        }
+      }
+    }
+  }
+
+  // Optional VRMC_node_constraint 1.0 validation
+  for (let i = 0; i < nodes.length; i++) {
+    const nc = (nodes[i] as { extensions?: Record<string, { specVersion?: string; constraint?: { roll?: { source?: number; rollAxis?: string; weight?: number } } }> }).extensions?.VRMC_node_constraint;
+    if (!nc) continue;
+    nodeConstraintCount += 1;
+    if (!extUsed.includes('VRMC_node_constraint')) {
+      errors.push(`VRM node[${i}] uses VRMC_node_constraint without listing it in extensionsUsed`);
+    }
+    if (nc.specVersion !== '1.0') {
+      errors.push(`VRM node[${i}] VRMC_node_constraint specVersion must be "1.0"`);
+    }
+    const roll = nc.constraint?.roll;
+    if (roll) {
+      if (typeof roll.source !== 'number' || !Number.isInteger(roll.source) || roll.source < 0 || roll.source >= nodes.length) {
+        errors.push(`VRM node[${i}] roll constraint has invalid source node ${String(roll.source)}`);
+      }
+      if (roll.rollAxis !== 'X' && roll.rollAxis !== 'Y' && roll.rollAxis !== 'Z') {
+        errors.push(`VRM node[${i}] roll constraint has invalid rollAxis "${String(roll.rollAxis)}"`);
+      }
+      if (typeof roll.weight !== 'number' || !Number.isFinite(roll.weight) || roll.weight < 0 || roll.weight > 1) {
+        errors.push(`VRM node[${i}] roll constraint weight out of [0,1]: ${String(roll.weight)}`);
+      }
+    }
+  }
+
   return {
     ...glbResult,
     ok: errors.length === 0,
@@ -669,6 +887,8 @@ export function validateVrm(
     humanoidBoneCount,
     expressionPresetCount,
     mtoonMaterialCount,
+    springChainCount,
+    nodeConstraintCount,
     tPosePassed,
   };
 }

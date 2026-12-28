@@ -29,6 +29,11 @@ interface PendingExport {
   reject: (err: Error) => void;
 }
 
+interface PendingTextExport {
+  resolve: (text: string) => void;
+  reject: (err: Error) => void;
+}
+
 const DEFAULT_MANIFEST_URL = new URL(
   '../../assets/archetypes/placeholder_v1/1.0.0/archetype.arch.json',
   import.meta.url,
@@ -62,6 +67,7 @@ export class WorkerClient {
   private readonly worker: Worker;
   private readonly callbacks: WorkerClientCallbacks;
   private readonly pendingExports = new Map<number, PendingExport>();
+  private readonly pendingTextExports = new Map<number, PendingTextExport>();
   private nextRequestId = 1;
   private disposed = false;
 
@@ -219,6 +225,22 @@ export class WorkerClient {
     });
   }
 
+  exportObj(recipe: CharacterRecipe): Promise<string> {
+    if (this.disposed) {
+      return Promise.reject(new Error('WorkerClient has been disposed'));
+    }
+    const requestId = this.nextRequestId++;
+    const msg: WorkerInMessage = {
+      type: 'export_obj',
+      recipe: cloneRecipe(recipe),
+      requestId,
+    };
+    return new Promise<string>((resolve, reject) => {
+      this.pendingTextExports.set(requestId, { resolve, reject });
+      this.worker.postMessage(msg);
+    });
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -251,6 +273,14 @@ export class WorkerClient {
         }
         break;
       }
+      case 'obj_ready': {
+        const pending = this.pendingTextExports.get(msg.requestId);
+        if (pending) {
+          this.pendingTextExports.delete(msg.requestId);
+          pending.resolve(msg.objText);
+        }
+        break;
+      }
       case 'error':
         this.rejectPendingExports(new Error(msg.message));
         this.callbacks.onError?.(msg.message);
@@ -263,5 +293,9 @@ export class WorkerClient {
       pending.reject(error);
     }
     this.pendingExports.clear();
+    for (const pending of this.pendingTextExports.values()) {
+      pending.reject(error);
+    }
+    this.pendingTextExports.clear();
   }
 }

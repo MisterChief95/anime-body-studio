@@ -185,6 +185,7 @@ export class WorkerRuntime {
   private initQueue: Extract<WorkerInMessage, { type: 'init' }>[] = [];
   private exportQueue: Extract<WorkerInMessage, { type: 'export_glb' }>[] = [];
   private exportVrmQueue: Extract<WorkerInMessage, { type: 'export_vrm' }>[] = [];
+  private exportObjQueue: Extract<WorkerInMessage, { type: 'export_obj' }>[] = [];
   private pendingUpdate: Extract<WorkerInMessage, { type: 'update' }> | null = null;
 
   constructor(maxPoolSize = 3) {
@@ -213,6 +214,9 @@ export class WorkerRuntime {
         break;
       case 'export_vrm':
         this.exportVrmQueue.push(msg);
+        break;
+      case 'export_obj':
+        this.exportObjQueue.push(msg);
         break;
     }
   }
@@ -316,6 +320,24 @@ export class WorkerRuntime {
         try {
           const vrm = this.stack.exportVrm(msg.recipe);
           out.push({ type: 'vrm_ready', requestId: msg.requestId, vrm });
+        } catch (err) {
+          out.push({
+            type: 'error',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
+    // 6. Process Quad OBJ export requests
+    if (this.exportObjQueue.length > 0) {
+      const objExports = this.exportObjQueue;
+      this.exportObjQueue = [];
+      for (let i = 0; i < objExports.length; i++) {
+        const msg = objExports[i];
+        try {
+          const objText = this.stack.exportQuadObj(msg.recipe);
+          out.push({ type: 'obj_ready', requestId: msg.requestId, objText });
         } catch (err) {
           out.push({
             type: 'error',

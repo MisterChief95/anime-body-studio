@@ -35,8 +35,10 @@ import { subdivideMorphTargets, subdivideQuadMesh } from '../mesh/Subdiv.ts';
 import { triangulateQuadMesh } from '../mesh/Triangulate.ts';
 import { computeRenderGeometryAttributes, computeVertexNormals } from '../mesh/Normals.ts';
 import { createProceduralTestAnimation, packGlb, type GlbMorphTargetInput } from '../io/GltfPacker.ts';
+import { exportQuadObj, type QuadObjLayerInput } from '../io/QuadObjExporter.ts';
 import { packVrm, type VrmMetaInput } from '../io/VrmPacker.ts';
 import { applyArmTwoBoneIkToPose, solveEyeAim } from '../rig/IK.ts';
+import { synthesizeExportRigProfile } from '../rig/RigProfile.ts';
 import { applyProportionsAndBake, type BakedCharacterRest } from '../rig/Skeleton.ts';
 import { evaluateTestPose, skinMeshDqs, skinMeshLbs } from '../rig/Skinning.ts';
 
@@ -1278,6 +1280,20 @@ export class CharacterStack {
       0.5 * (pivots.leftPivot[2] + pivots.rightPivot[2]) - headWorld[2],
     ];
 
+    const hasSkirt =
+      recipe.clothing.bottom === 'pleated_skirt' ||
+      recipe.clothing.bottom === 'flare_skirt';
+    const rigProfile = synthesizeExportRigProfile({
+      baseMesh: baked.mesh,
+      baseJoints: baked.joints,
+      eyePivotOffset: recipe.face.eyePivotOffset,
+      hairBoneChains: hair ? hair.boneChains : [],
+      hasSkirt,
+      skirtLength: recipe.clothing.skirtLength,
+      includeSpringBones: recipe.export.includeSpringBones ?? true,
+      includeTwistConstraints: recipe.export.includeTwistConstraints ?? true,
+    });
+
     return packVrm({
       meshName: `${this.bundle.manifest.id}_Body`,
       positions: merged.positions,
@@ -1290,7 +1306,7 @@ export class CharacterStack {
       triangleMaterials: merged.triangleMaterials,
       renderBoneIndices: merged.boneIndices,
       renderBoneWeights: merged.boneWeights,
-      joints: baked.joints,
+      joints: rigProfile.joints,
       morphs: splitMorphs,
       materials: recipe.materials,
       exportSettings: {
@@ -1303,7 +1319,62 @@ export class CharacterStack {
         topColor: recipe.clothing.topColor,
         bottomColor: recipe.clothing.bottomColor,
       },
+      rigProfile,
       vrmMeta,
+    });
+  }
+
+  /**
+   * Exports a lossless all-quad Wavefront `.obj` for DCC round-trips (Blender/Maya/ZBrush).
+   */
+  exportQuadObj(recipe: CharacterRecipe): string {
+    if (!this.bundle || !this.renderTable || !this.baseIndices) {
+      throw new Error('CharacterStack: no archetype loaded (call loadArchetype first)');
+    }
+    const { rest: baked, topo } = this.ensureBakedState(recipe);
+    const hair = this.ensureHair(recipe, baked, false, false);
+    const clothing = this.ensureClothing(recipe, baked, false, false);
+    const cull = cullOccludedBodyFaces(
+      baked.mesh,
+      topo.indices,
+      topo.triangleMaterials,
+      clothing ? clothing.coveredBodyFaces : [],
+      recipe.clothing.occlusionMode,
+    );
+
+    const extraLayers: QuadObjLayerInput[] = [];
+    if (hair) {
+      const quadTriIndices = hair.quadCount * 6;
+      const extraTris =
+        hair.indexCount > quadTriIndices
+          ? hair.indices.subarray(quadTriIndices)
+          : undefined;
+      extraLayers.push({
+        name: `${this.bundle.manifest.id}_Hair`,
+        materialName: 'AnimeHair',
+        positions: hair.positions,
+        normals: hair.normals,
+        uv0: hair.uv0,
+        quads: hair.quads,
+        extraTris,
+      });
+    }
+    if (clothing) {
+      extraLayers.push({
+        name: `${this.bundle.manifest.id}_Clothing`,
+        materialName: 'AnimeClothing',
+        positions: clothing.positions,
+        normals: clothing.normals,
+        uv0: clothing.uv0,
+        quads: clothing.quads,
+      });
+    }
+
+    return exportQuadObj({
+      characterName: this.bundle.manifest.id,
+      bodyMesh: baked.mesh,
+      keptBodyFaceMask: cull.keptBodyFaceMask,
+      extraLayers,
     });
   }
 }
