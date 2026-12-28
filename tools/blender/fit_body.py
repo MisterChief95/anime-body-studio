@@ -1,0 +1,285 @@
+"""Fit Blender Studio's CC0 stylized female base mesh to docs/references/body_turnaround.jpg.
+
+Only vertex positions change: quads, vertex order, UVs and face sets are kept.
+Run inside Blender 5.1+, from a saved or empty scene. The source body and eyes are appended
+from the bundle (download "Human Base Meshes" from blender.org/download/demo-files and
+unzip it under `assets/`) if the scene does not already hold them. The result is written to
+objects named `ABS_Body` and `ABS_Eye.L/R`.
+
+    blender --background --python tools/blender/fit_body.py -- --out assets/work/body_fit.blend
+
+Every number below was read by eye from the reference sheet or from an orthographic
+render of the source mesh. Blender axes: +X is the character's left, -Y is forward, Z is up.
+"""
+import glob
+import os
+import sys
+
+import bpy
+import numpy as np
+
+SOURCE = "GEO-body_female_stylized"
+EYES = ("GEO-body_female_stylized.eye.L", "GEO-body_female_stylized.eye.R")
+
+# Reference sheet calibration (pixels).
+PPM, FLOOR, FRONT_CX, SIDE_CX = 397.5, 706.0, 210.5, 809.0
+rz = lambda py: (FLOOR - py) / PPM
+ry = lambda px: -(px - SIDE_CX) / PPM
+
+# Torso and neck rows: (pixel y, half width px, side back px, side front px)
+# Widths come from a silhouette mask of the sheet; rows 195-228 leave the arms out.
+TORSO = [(170, 19, 798, 837), (185, 40, 791, 835), (195, 58, 788, 842), (205, 65, 786, 847),
+         (228, 54, 786, 864), (242, 49.5, 789, 873), (258, 47.5, 793, 872), (272, 44.5, 794, 868),
+         (298, 40, 794, 867), (322, 47.5, 800, 866), (348, 57.5, 784, 866), (362, 61, 779, 863),
+         (375, 64.5, 779, 859), (395, 67, 785, 858)]
+# Image-left leg rows: (pixel y, outer px, inner px, side back px, side front px)
+LEG = [(410, 144, 207, 792, 857), (440, 148, 205, 793, 854), (470, 153, 200, 797, 848),
+       (500, 159, 198, 801, 843), (520, 160, 198, 799, 840), (545, 157, 193, 790, 831),
+       (560, 154, 193, 786, 828), (590, 157, 192, 784, 825), (620, 161, 187, 792, 822),
+       (660, 164, 186, 796, 823), (675, 164, 186, 796, 826)]
+# Height landmarks, source z -> reference z.
+TORSO_Z = ([0.70, 0.799, 1.021, 1.116, 1.153, 1.190, 1.295, 1.335],
+           [0.68, 0.772, 1.026, 1.097, 1.167, 1.202, 1.303, 1.366])
+LEG_Z = ([0.0, 0.082, 0.462, 0.799, 0.90], [0.0, 0.078, 0.468, 0.772, 0.875])
+
+# Left arm joints (x, y, z): source then target.
+ARM_S = np.array([(0.127, 0.011, 1.211), (0.237, 0.016, 1.074), (0.327, -0.016, 0.890), (0.336, -0.015, 0.715)])
+ARM_T = np.array([(0.127, -0.010, 1.248), (0.225, 0.003, 1.039), (0.321, -0.040, 0.853), (0.353, -0.058, 0.702)])
+# Target arm thickness at (segment, t): (front width px, side depth px)
+ARM_SIZE = [[(0.0, 33, 34), (0.4, 31, 30), (0.75, 30, 28), (1.0, 31, 26)],
+            [(0.0, 31, 26), (0.45, 26, 21), (1.0, 19, 18)]]
+
+HEAD_SETS = {27, 28, 29, 37, 44, 45, 47, 48}
+ARM_SETS = {262, 263}
+HAND_SETS = set(range(272, 287)) | {359}
+LEG_SETS = {256, 257}
+FOOT_SETS = {288} | set(range(316, 323))
+TORSO_P, HEAD_P, ARM_P, HAND_P, LEG_P, FOOT_P = range(6)
+
+
+def part_of(face_set):
+    for part, sets in ((HEAD_P, HEAD_SETS), (ARM_P, ARM_SETS), (HAND_P, HAND_SETS),
+                       (LEG_P, LEG_SETS), (FOOT_P, FOOT_SETS)):
+        if face_set in sets:
+            return part
+    return TORSO_P
+
+
+def smooth(values, edges, degree, rounds, amount=0.5):
+    for _ in range(rounds):
+        acc = np.zeros_like(values)
+        np.add.at(acc, edges[:, 0], values[edges[:, 1]])
+        np.add.at(acc, edges[:, 1], values[edges[:, 0]])
+        values = values * (1 - amount) + amount * acc / degree[:, None]
+    return values
+
+
+def extents(pts, z, axis, band=0.014):
+    for grow in (1, 2, 4, 8):
+        sel = pts[np.abs(pts[:, 2] - z) < band * grow]
+        if len(sel) >= 8:
+            break
+    return sel[:, axis].min(), sel[:, axis].max()
+
+
+def fit_column(P, src_pts, z_map, rows, is_leg):
+    """Slice-wise remap of a vertical part; P holds |x|, y, z."""
+    zs_land, zt_land = z_map
+    table = []
+    for row in rows:
+        zt = rz(row[0])
+        zs = np.interp(zt, zt_land, zs_land)
+        if is_leg:
+            _, outer, inner, back, front = row
+            tx0, tx1 = (FRONT_CX - inner) / PPM, (FRONT_CX - outer) / PPM
+            sx0, sx1 = extents(src_pts, zs, 0)
+        else:
+            _, half, back, front = row
+            tx0, tx1 = -half / PPM, half / PPM
+            hi = np.abs(extents(src_pts, zs, 0)).max()
+            sx0, sx1 = -hi, hi
+        sy0, sy1 = extents(src_pts, zs, 1)
+        table.append((zs, sx0, sx1, sy0, sy1, tx0, tx1, ry(front), ry(back)))
+    t = np.array(sorted(table))
+    col = lambda i, z: np.interp(z, t[:, 0], t[:, i])
+    z = P[:, 2]
+    sx0, sx1, sy0, sy1, tx0, tx1, ty0, ty1 = (col(i, z) for i in range(1, 9))
+    out = np.empty_like(P)
+    out[:, 0] = tx0 + (P[:, 0] - sx0) * (tx1 - tx0) / (sx1 - sx0)
+    out[:, 1] = ty0 + (P[:, 1] - sy0) * (ty1 - ty0) / (sy1 - sy0)
+    out[:, 2] = np.interp(z, zs_land, zt_land)
+    return out
+
+
+def frame(a, b):
+    """Axis, in-plane normal and depth direction of a limb segment."""
+    d = b - a
+    length = np.linalg.norm(d)
+    d = d / length
+    depth = np.array((0.0, 1.0, 0.0)) - d * d[1]
+    depth /= np.linalg.norm(depth)
+    return d, np.cross(d, depth), depth, length
+
+
+def fit_arm(P, arm_pts):
+    results, dists = [], []
+    for seg in range(2):
+        a, b = ARM_S[seg], ARM_S[seg + 1]
+        ta, tb = ARM_T[seg], ARM_T[seg + 1]
+        d, n, dep, L = frame(a, b)
+        td, tn, tdep, tL = frame(ta, tb)
+        rel_src = arm_pts - a
+        ts_src = rel_src @ d / L
+        ratios = []
+        for t, width, depth in ARM_SIZE[seg]:
+            for grow in (1, 2, 4):
+                sel = rel_src[np.abs(ts_src - np.clip(t, 0.08, 0.92)) < 0.08 * grow]
+                if len(sel) >= 8:
+                    break
+            sw = np.ptp(sel @ n)
+            sd = np.ptp(sel @ dep)
+            # Front view measures horizontally, so correct for the arm's slant.
+            ratios.append((t, width / PPM * abs(td[2]) / sw, depth / PPM / sd))
+        ratios = np.array(ratios)
+        rel = P - a
+        t = rel @ d / L
+        kn = np.interp(t, ratios[:, 0], ratios[:, 1])
+        kd = np.interp(t, ratios[:, 0], ratios[:, 2])
+        results.append(ta + np.outer(t * tL, td) + np.outer((rel @ n) * kn, tn) + np.outer((rel @ dep) * kd, tdep))
+        dists.append(np.linalg.norm(rel - np.outer(np.clip(t, 0, 1) * L, d), axis=1))
+    w = np.clip(0.5 + (dists[0] - dists[1]) / 0.03, 0, 1)[:, None]
+    return results[0] * (1 - w) + results[1] * w
+
+
+def rotation_between(a, b):
+    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
+    v, c = np.cross(a, b), a @ b
+    k = np.array(((0, -v[2], v[1]), (v[2], 0, -v[0]), (-v[1], v[0], 0)))
+    return np.eye(3) + k + k @ k / (1 + c)
+
+
+def fit_hand(P):
+    s0, s1, t0, t1 = ARM_S[2], ARM_S[3], ARM_T[2], ARM_T[3]
+    scale = np.linalg.norm(t1 - t0) / np.linalg.norm(s1 - s0)
+    return t0 + (P - s0) @ rotation_between(s1 - s0, t1 - t0).T * scale
+
+
+def fit_head(P):
+    s_origin = np.array((0.0, -0.028, 1.335))
+    t_origin = np.array((0.0, ry(825.5), 1.366))
+    Q = P.copy()
+    # Shrink the ears towards their attachment before scaling the head.
+    out = np.clip((np.abs(Q[:, 0]) - 0.082) / 0.012, 0, 1)
+    ear = out * ((Q[:, 2] > 1.37) & (Q[:, 2] < 1.52) & (Q[:, 1] > -0.06))
+    anchor = np.array((0.085, 0.005, 1.44))
+    local = Q.copy()
+    local[:, 0] = np.abs(local[:, 0])
+    local -= anchor
+    local[:, 0] *= np.sign(Q[:, 0] + 1e-9)
+    Q -= local * (0.28 * ear)[:, None]
+    return t_origin + (Q - s_origin) * np.array((0.90, 0.91, (1.61 - 1.366) / (1.614 - 1.335)))
+
+
+def fit_foot(P):
+    return P + np.array((0.089 - 0.068, 0.0, 0.0))
+
+
+def evaluate(co, weights, groups):
+    """Blend the per-part maps. Everything is computed on the +X side and mirrored."""
+    side = np.where(co[:, 0] < 0, -1.0, 1.0)
+    P = co.copy()
+    P[:, 0] = np.abs(P[:, 0])
+    maps = [fit_column(P, groups["torso"], TORSO_Z, TORSO, False), fit_head(P),
+            fit_arm(P, groups["arm"]), fit_hand(P),
+            fit_column(P, groups["leg"], LEG_Z, LEG, True), fit_foot(P)]
+    out = sum(m * weights[:, i:i + 1] for i, m in enumerate(maps))
+    out[:, 0] *= side
+    out[np.abs(co[:, 0]) < 1e-5, 0] = 0.0
+    return out
+
+
+def make(name, source, coords):
+    old = bpy.data.objects.get(name)
+    if old:
+        bpy.data.objects.remove(old)
+    obj = source.copy()
+    obj.data = source.data.copy()
+    obj.name = obj.data.name = name
+    obj.parent = None
+    obj.matrix_world.identity()
+    obj.location = (0, 0, 0)
+    obj.data.vertices.foreach_set("co", coords.astype(np.float32).ravel())
+    obj.data.update()
+    bpy.context.scene.collection.objects.link(obj)
+    obj.hide_render = False
+    source.hide_render = True
+    source.hide_set(True)
+    return obj
+
+
+def world_coords(obj):
+    m = np.array(obj.matrix_world)
+    co = np.empty(len(obj.data.vertices) * 3, dtype=np.float32)
+    obj.data.vertices.foreach_get("co", co)
+    return co.reshape(-1, 3).astype(float) @ m[:3, :3].T + m[:3, 3]
+
+
+def load_source():
+    """Append the source body and eyes if needed, with the body centred on the origin."""
+    if SOURCE not in bpy.data.objects:
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        pattern = os.path.join(root, "assets", "human-base-meshes-bundle-*", "*.blend")
+        bundles = sorted(glob.glob(pattern))
+        if not bundles:
+            raise SystemExit(f"Human Base Meshes bundle not found: {pattern}")
+        with bpy.data.libraries.load(bundles[-1]) as (_, data):
+            data.objects = [SOURCE, *EYES]
+        for obj in data.objects:
+            bpy.context.scene.collection.objects.link(obj)
+    bpy.data.objects[SOURCE].location = (0, 0, 0)
+
+
+def main():
+    load_source()
+    bpy.context.view_layer.update()
+    body = bpy.data.objects[SOURCE]
+    mesh = body.data
+    co = world_coords(body)
+    n = len(co)
+    sets = mesh.attributes[".sculpt_face_set"].data
+
+    weights = np.zeros((n, 6))
+    for face in mesh.polygons:
+        weights[list(face.vertices), part_of(sets[face.index].value)] += 1
+    weights /= weights.sum(axis=1)[:, None]
+    # The face sets for the jaw and mouth interior are shared with the neck: split by height.
+    head = (co[:, 2] > 1.34) | ((co[:, 2] > 1.315) & (co[:, 1] < -0.085))
+    weights[head] = 0
+    weights[head, HEAD_P] = 1
+    hard = weights.argmax(axis=1)
+
+    edges = np.array([e.vertices for e in mesh.edges])
+    degree = np.bincount(edges.ravel(), minlength=n).astype(float)
+    weights = smooth(weights, edges, degree, 14)
+    weights /= weights.sum(axis=1)[:, None]
+
+    right_side = co[:, 0] >= -1e-5
+    groups = {"torso": co[hard == TORSO_P], "arm": co[(hard == ARM_P) & right_side],
+              "leg": co[(hard == LEG_P) & right_side]}
+
+    fitted = evaluate(co, weights, groups)
+    # Smooth the displacement, not the positions, so surface detail survives the seams.
+    disp = smooth(fitted - co, edges, degree, 6)
+    result = co + disp
+    result[np.abs(co[:, 0]) < 1e-5, 0] = 0.0
+    result[:, 2] -= result[:, 2].min()
+    make("ABS_Body", body, result)
+
+    for eye_name, short in zip(EYES, ("ABS_Eye.L", "ABS_Eye.R")):
+        eye = bpy.data.objects[eye_name]
+        make(short, eye, fit_head(world_coords(eye)))
+
+
+main()
+if "--out" in sys.argv:
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(sys.argv[sys.argv.index("--out") + 1]))

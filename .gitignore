@@ -5,3 +5,7 @@ dist/
 .DS_Store
 __pycache__/
 *.pyc
+
+# Blender working files and the downloaded CC0 base mesh bundle
+assets/work/
+assets/human-base-meshes-bundle-*/
