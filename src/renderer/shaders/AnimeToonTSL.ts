@@ -134,7 +134,17 @@ export function createAnimeToonMaterial(palette: MaterialPalette): AnimeToonMate
     const eyeSpec = smoothstep(0.92, 0.97, clamp(dot(N, normalize(L.add(V))), 0.0, 1.0))
       .mul(isEye)
       .mul(0.85);
-    const toonColor = mix(celBase, uRimColor, clamp(rimMask.add(eyeSpec), 0.0, 1.0));
+    const hairUvY = uv(0).y;
+    const hairBand = smoothstep(0.18, 0.34, hairUvY).mul(float(1.0).sub(smoothstep(0.38, 0.56, hairUvY)));
+    const hairSpec = smoothstep(0.55, 0.82, clamp(dot(N, normalize(L.add(V))), 0.0, 1.0))
+      .mul(hairBand)
+      .mul(isHair)
+      .mul(0.38);
+    const toonColor = mix(
+      celBase,
+      uRimColor,
+      clamp(rimMask.add(eyeSpec).add(hairSpec), 0.0, 1.0),
+    );
 
     // Diagnostic 1: decoded tangent-space outline normal transformed to RGB
     const outlineLocal = createOutlineNormalLocalNode(uFlipOutlineV);
