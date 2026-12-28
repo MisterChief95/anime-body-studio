@@ -116,7 +116,7 @@ export function buildLoftedSkirt(
 
       const vIdx = positions.length / 3;
       positions.push(px, py, pz);
-      uv0.push(u, 1 - t);
+      uv0.push(u, t); // top-left origin: waist at v = 0
       outlineWidths.push(0.95);
 
       // Smooth skin weight blend: Hips at waist -> UpperLeg_L/R toward hem
