@@ -3,6 +3,7 @@ import type {
   ArchetypeManifest,
   CharacterRecipe,
   FaceShapeParams,
+  HairParams,
   ProportionParams,
   QuadMesh,
   RenderSnapshot,
@@ -18,6 +19,7 @@ import {
   computeEyePivots,
   ensureStandardExpressionMorphs,
 } from '../face/FaceMorphs.ts';
+import { generateBasicHair, type HairGeometryOutput } from '../hair/HairBuilder.ts';
 import { faceOf } from '../mesh/QuadMesh.ts';
 import { buildRenderVertexTable } from '../mesh/RenderVertexTable.ts';
 import { triangulateQuadMesh } from '../mesh/Triangulate.ts';
@@ -79,9 +81,44 @@ function sameBakeKey(
   );
 }
 
+function sameHairParams(a: HairParams | null, b: HairParams): boolean {
+  if (a === null) return false;
+  return (
+    a.preset === b.preset &&
+    a.profile === b.profile &&
+    a.tipMode === b.tipMode &&
+    a.length === b.length &&
+    a.volume === b.volume &&
+    a.bangsLength === b.bangsLength &&
+    a.strandWidth === b.strandWidth &&
+    a.strandCount === b.strandCount &&
+    a.scalpOffset === b.scalpOffset &&
+    a.mirrorSymmetry === b.mirrorSymmetry
+  );
+}
+
+function getHairTopologySignature(h: HairParams): string {
+  return `${h.preset}|${h.profile}|${h.tipMode}|${h.strandCount}|${h.mirrorSymmetry ? 1 : 0}`;
+}
+
+function cloneHairParams(h: HairParams): HairParams {
+  return {
+    preset: h.preset,
+    profile: h.profile,
+    tipMode: h.tipMode,
+    length: h.length,
+    volume: h.volume,
+    bangsLength: h.bangsLength,
+    strandWidth: h.strandWidth,
+    strandCount: h.strandCount,
+    scalpOffset: h.scalpOffset,
+    mirrorSymmetry: h.mirrorSymmetry,
+  };
+}
+
 /**
  * Deterministic dirty-stage character evaluator & GLB/VRM exporter.
- * Caches RenderVertexTable, triangulated indices, and proportion/face-baked rest state.
+ * Caches RenderVertexTable, triangulated indices, proportion/face-baked rest state, and hair geometry.
  */
 export class CharacterStack {
   private bundle: ArchetypeBundle | null = null;
@@ -93,12 +130,25 @@ export class CharacterStack {
   private renderBoneWeights: Float32Array | null = null;
 
   private topologyRevision = 0;
+  private lastHairTopoSig = '';
   private frameId = 0;
 
   private bakedKey: BakedRestCacheKey | null = null;
   private bakedRest: BakedCharacterRest | null = null;
   private vrmBakedKey: BakedRestCacheKey | null = null;
   private vrmBakedRest: BakedCharacterRest | null = null;
+
+  private hairCacheBakedKey: BakedRestCacheKey | null = null;
+  private hairCacheParams: HairParams | null = null;
+  private hairCacheFlipV = false;
+  private hairCache: HairGeometryOutput | null = null;
+
+  private vrmHairCacheBakedKey: BakedRestCacheKey | null = null;
+  private vrmHairCacheParams: HairParams | null = null;
+  private vrmHairCache: HairGeometryOutput | null = null;
+
+  private hairPosedPosScratch: Float32Array | null = null;
+  private hairPosedNormScratch: Float32Array | null = null;
 
   private workPosScratch: Float32Array | null = null;
   private workNormScratch: Float32Array | null = null;
@@ -148,11 +198,20 @@ export class CharacterStack {
     this.renderBoneIndices = renderBoneIndices;
     this.renderBoneWeights = renderBoneWeights;
     this.topologyRevision += 1;
+    this.lastHairTopoSig = '';
 
     this.bakedKey = null;
     this.bakedRest = null;
     this.vrmBakedKey = null;
     this.vrmBakedRest = null;
+    this.hairCacheBakedKey = null;
+    this.hairCacheParams = null;
+    this.hairCache = null;
+    this.vrmHairCacheBakedKey = null;
+    this.vrmHairCacheParams = null;
+    this.vrmHairCache = null;
+    this.hairPosedPosScratch = null;
+    this.hairPosedNormScratch = null;
     this.workPosScratch = new Float32Array(bundle.mesh.vertCount * 3);
     this.workNormScratch = new Float32Array(bundle.mesh.vertCount * 3);
     this.posedPosScratch = new Float32Array(bundle.mesh.vertCount * 3);
@@ -238,6 +297,67 @@ export class CharacterStack {
     return this.bakedRest;
   }
 
+  private ensureHair(
+    recipe: CharacterRecipe,
+    baked: BakedCharacterRest,
+    forceBakeTPose: boolean,
+    flipOutlineV: boolean,
+  ): HairGeometryOutput | null {
+    if (recipe.hair.preset === 'none') {
+      return null;
+    }
+
+    if (forceBakeTPose && !recipe.export.bakeTPose) {
+      const bakedMatches =
+        this.vrmHairCacheBakedKey !== null &&
+        sameBakeKey(this.vrmHairCacheBakedKey, recipe.proportions, recipe.face.shape, true);
+      if (bakedMatches && sameHairParams(this.vrmHairCacheParams, recipe.hair)) {
+        return this.vrmHairCache;
+      }
+      this.vrmHairCache = generateBasicHair(baked.mesh, baked.joints, recipe.hair, false);
+      this.vrmHairCacheBakedKey = this.buildBakedKey(recipe, true);
+      this.vrmHairCacheParams = cloneHairParams(recipe.hair);
+      return this.vrmHairCache;
+    }
+
+    const bakedMatches =
+      this.hairCacheBakedKey !== null &&
+      sameBakeKey(
+        this.hairCacheBakedKey,
+        recipe.proportions,
+        recipe.face.shape,
+        recipe.export.bakeTPose,
+      );
+    if (
+      bakedMatches &&
+      sameHairParams(this.hairCacheParams, recipe.hair) &&
+      this.hairCacheFlipV === flipOutlineV
+    ) {
+      return this.hairCache;
+    }
+    this.hairCache = generateBasicHair(baked.mesh, baked.joints, recipe.hair, flipOutlineV);
+    this.hairCacheBakedKey = this.buildBakedKey(recipe, recipe.export.bakeTPose);
+    this.hairCacheParams = cloneHairParams(recipe.hair);
+    this.hairCacheFlipV = flipOutlineV;
+    return this.hairCache;
+  }
+
+  /**
+   * Computes exact merged (body + hair) vertex and index counts for a recipe
+   * so `CoreWorker` can acquire the right-sized buffer slot before calling `evaluate()`.
+   */
+  getSnapshotCountsForRecipe(recipe: CharacterRecipe): { renderVertCount: number; indexCount: number } {
+    if (!this.bundle || !this.renderTable || !this.baseIndices) {
+      return { renderVertCount: 0, indexCount: 0 };
+    }
+    const baked = this.ensureBakedRest(recipe);
+    const hair = this.ensureHair(recipe, baked, false, recipe.export.flipOutlineV);
+    return {
+      renderVertCount: this.renderTable.renderVertCount + (hair ? hair.vertCount : 0),
+      indexCount: this.baseIndices.length + (hair ? hair.indexCount : 0),
+    };
+  }
+
   evaluate(recipe: CharacterRecipe, recycledSlot?: RenderSnapshotBuffers): RenderSnapshot {
     const t0 = performance.now();
 
@@ -245,11 +365,22 @@ export class CharacterStack {
       throw new Error('CharacterStack: no archetype loaded (call loadArchetype first)');
     }
 
+    const hairSig = getHairTopologySignature(recipe.hair);
+    if (this.lastHairTopoSig !== hairSig) {
+      this.lastHairTopoSig = hairSig;
+      this.topologyRevision += 1;
+    }
+
     const baked = this.ensureBakedRest(recipe);
+    const hair = this.ensureHair(recipe, baked, false, recipe.export.flipOutlineV);
     const table = this.renderTable;
     const baseIndices = this.baseIndices;
-    const rvCount = table.renderVertCount;
-    const indexCount = baseIndices.length;
+    const bodyRvCount = table.renderVertCount;
+    const bodyIndexCount = baseIndices.length;
+    const hairVertCount = hair ? hair.vertCount : 0;
+    const hairIndexCount = hair ? hair.indexCount : 0;
+    const rvCount = bodyRvCount + hairVertCount;
+    const indexCount = bodyIndexCount + hairIndexCount;
 
     let activeMesh: QuadMesh = baked.mesh;
     const hasExpr =
@@ -283,6 +414,7 @@ export class CharacterStack {
       }
     }
 
+    let posedWorldForHair: Float32Array | null = null;
     if (recipe.pose.enabled) {
       const posedPos = this.posedPosScratch ?? new Float32Array(baked.mesh.vertCount * 3);
       const posedNorm = this.posedNormScratch ?? new Float32Array(baked.mesh.vertCount * 3);
@@ -292,6 +424,7 @@ export class CharacterStack {
       this.posedWorldScratch = posedWorld;
 
       evaluateTestPose(baked.joints, recipe.pose.clipName, recipe.pose.timeSec, posedWorld);
+      posedWorldForHair = posedWorld;
 
       if (recipe.pose.skinningMode === 'dqs') {
         skinMeshDqs(
@@ -332,15 +465,46 @@ export class CharacterStack {
       recipe.materials.faceNormalTransfer,
     );
 
-    let positions = attrs.positions;
-    let normals = attrs.normals;
-    let tangents = attrs.tangents;
-    let uv0 = attrs.uv0;
-    let outlineOct = attrs.outlineOct;
-    let outlineParams = attrs.outlineParams;
-    let indices: Uint32Array;
+    let hairPos: Float32Array | null = null;
+    let hairNorm: Float32Array | null = null;
+    if (hair) {
+      if (posedWorldForHair) {
+        if (!this.hairPosedPosScratch || this.hairPosedPosScratch.length !== hair.vertCount * 3) {
+          this.hairPosedPosScratch = new Float32Array(hair.vertCount * 3);
+          this.hairPosedNormScratch = new Float32Array(hair.vertCount * 3);
+        }
+        hairPos = this.hairPosedPosScratch;
+        hairNorm = this.hairPosedNormScratch!;
+        if (recipe.pose.skinningMode === 'dqs') {
+          skinMeshDqs(
+            hair.positions,
+            hair.normals,
+            hair.boneIndices,
+            hair.boneWeights,
+            baked.joints,
+            posedWorldForHair,
+            hairPos,
+            hairNorm,
+          );
+        } else {
+          skinMeshLbs(
+            hair.positions,
+            hair.normals,
+            hair.boneIndices,
+            hair.boneWeights,
+            baked.joints,
+            posedWorldForHair,
+            hairPos,
+            hairNorm,
+          );
+        }
+      } else {
+        hairPos = hair.positions;
+        hairNorm = hair.normals;
+      }
+    }
 
-    if (
+    const canUseRecycled =
       recycledSlot &&
       recycledSlot.positions.length === rvCount * 3 &&
       recycledSlot.normals.length === rvCount * 3 &&
@@ -348,25 +512,43 @@ export class CharacterStack {
       recycledSlot.uv0.length === rvCount * 2 &&
       recycledSlot.outlineOct.length === rvCount * 2 &&
       recycledSlot.outlineParams.length === rvCount * 2 &&
-      recycledSlot.indices.length === indexCount
-    ) {
-      recycledSlot.positions.set(attrs.positions);
-      recycledSlot.normals.set(attrs.normals);
-      recycledSlot.tangents.set(attrs.tangents);
-      recycledSlot.uv0.set(attrs.uv0);
-      recycledSlot.outlineOct.set(attrs.outlineOct);
-      recycledSlot.outlineParams.set(attrs.outlineParams);
-      recycledSlot.indices.set(baseIndices);
+      recycledSlot.indices.length === indexCount;
 
-      positions = recycledSlot.positions;
-      normals = recycledSlot.normals;
-      tangents = recycledSlot.tangents;
-      uv0 = recycledSlot.uv0;
-      outlineOct = recycledSlot.outlineOct;
-      outlineParams = recycledSlot.outlineParams;
-      indices = recycledSlot.indices;
-    } else {
-      indices = new Uint32Array(baseIndices);
+    const positions = canUseRecycled ? recycledSlot.positions : new Float32Array(rvCount * 3);
+    const normals = canUseRecycled ? recycledSlot.normals : new Float32Array(rvCount * 3);
+    const tangents = canUseRecycled ? recycledSlot.tangents : new Float32Array(rvCount * 4);
+    const uv0 = canUseRecycled ? recycledSlot.uv0 : new Float32Array(rvCount * 2);
+    const outlineOct = canUseRecycled ? recycledSlot.outlineOct : new Float32Array(rvCount * 2);
+    const outlineParams = canUseRecycled ? recycledSlot.outlineParams : new Float32Array(rvCount * 2);
+    const indices = canUseRecycled ? recycledSlot.indices : new Uint32Array(indexCount);
+
+    positions.set(attrs.positions, 0);
+    normals.set(attrs.normals, 0);
+    tangents.set(attrs.tangents, 0);
+    uv0.set(attrs.uv0, 0);
+    outlineOct.set(attrs.outlineOct, 0);
+    outlineParams.set(attrs.outlineParams, 0);
+    indices.set(baseIndices, 0);
+
+    let materialSlots: Float32Array | undefined;
+    if (this.renderMaterialSlots) {
+      materialSlots = new Float32Array(rvCount);
+      materialSlots.set(this.renderMaterialSlots, 0);
+      if (hair) {
+        materialSlots.set(hair.materialSlots, bodyRvCount);
+      }
+    }
+
+    if (hair && hairPos && hairNorm) {
+      positions.set(hairPos, bodyRvCount * 3);
+      normals.set(hairNorm, bodyRvCount * 3);
+      tangents.set(hair.tangents, bodyRvCount * 4);
+      uv0.set(hair.uv0, bodyRvCount * 2);
+      outlineOct.set(hair.outlineOct, bodyRvCount * 2);
+      outlineParams.set(hair.outlineParams, bodyRvCount * 2);
+      for (let i = 0; i < hairIndexCount; i++) {
+        indices[bodyIndexCount + i] = hair.indices[i] + bodyRvCount;
+      }
     }
 
     this.frameId += 1;
@@ -385,18 +567,20 @@ export class CharacterStack {
       outlineParams,
       indices,
       evalTimeMs,
-      materialSlots: this.renderMaterialSlots
-        ? new Float32Array(this.renderMaterialSlots)
-        : undefined,
+      materialSlots,
     };
   }
 
-  private buildSplitMorphs(baked: BakedCharacterRest): GlbMorphTargetInput[] {
+  private buildSplitMorphs(
+    baked: BakedCharacterRest,
+    extraZeroVerts = 0,
+  ): GlbMorphTargetInput[] {
     const table = this.renderTable!;
-    const rvCount = table.renderVertCount;
+    const bodyRvCount = table.renderVertCount;
+    const totalRvCount = bodyRvCount + extraZeroVerts;
     return baked.morphs.map((m) => {
-      const positionDeltas = new Float32Array(rvCount * 3);
-      for (let rv = 0; rv < rvCount; rv++) {
+      const positionDeltas = new Float32Array(totalRvCount * 3);
+      for (let rv = 0; rv < bodyRvCount; rv++) {
         const mv = table.renderToMeshVert[rv];
         const mOff = mv * 3;
         const rOff = rv * 3;
@@ -406,6 +590,91 @@ export class CharacterStack {
       }
       return { name: m.name, positionDeltas };
     });
+  }
+
+  private mergeBodyAndHairForExport(
+    bodyAttrs: ReturnType<typeof computeRenderGeometryAttributes>,
+    hair: HairGeometryOutput | null,
+  ) {
+    const bodyRvCount = this.renderTable!.renderVertCount;
+    const bodyIdxCount = this.baseIndices!.length;
+    if (!hair) {
+      return {
+        positions: bodyAttrs.positions,
+        normals: bodyAttrs.normals,
+        tangents: bodyAttrs.tangents,
+        uv0: bodyAttrs.uv0,
+        outlineOct: bodyAttrs.outlineOct,
+        outlineParams: bodyAttrs.outlineParams,
+        indices: this.baseIndices!,
+        boneIndices: this.renderBoneIndices!,
+        boneWeights: this.renderBoneWeights!,
+        triangleMaterials: this.triangleMaterials ?? undefined,
+        extraVerts: 0,
+      };
+    }
+
+    const totalRv = bodyRvCount + hair.vertCount;
+    const totalIdx = bodyIdxCount + hair.indexCount;
+    const positions = new Float32Array(totalRv * 3);
+    positions.set(bodyAttrs.positions, 0);
+    positions.set(hair.positions, bodyRvCount * 3);
+
+    const normals = new Float32Array(totalRv * 3);
+    normals.set(bodyAttrs.normals, 0);
+    normals.set(hair.normals, bodyRvCount * 3);
+
+    const tangents = new Float32Array(totalRv * 4);
+    tangents.set(bodyAttrs.tangents, 0);
+    tangents.set(hair.tangents, bodyRvCount * 4);
+
+    const uv0 = new Float32Array(totalRv * 2);
+    uv0.set(bodyAttrs.uv0, 0);
+    uv0.set(hair.uv0, bodyRvCount * 2);
+
+    const outlineOct = new Float32Array(totalRv * 2);
+    outlineOct.set(bodyAttrs.outlineOct, 0);
+    outlineOct.set(hair.outlineOct, bodyRvCount * 2);
+
+    const outlineParams = new Float32Array(totalRv * 2);
+    outlineParams.set(bodyAttrs.outlineParams, 0);
+    outlineParams.set(hair.outlineParams, bodyRvCount * 2);
+
+    const indices = new Uint32Array(totalIdx);
+    indices.set(this.baseIndices!, 0);
+    for (let i = 0; i < hair.indexCount; i++) {
+      indices[bodyIdxCount + i] = hair.indices[i] + bodyRvCount;
+    }
+
+    const boneIndices = new Uint16Array(totalRv * 4);
+    boneIndices.set(this.renderBoneIndices!, 0);
+    boneIndices.set(hair.boneIndices, bodyRvCount * 4);
+
+    const boneWeights = new Float32Array(totalRv * 4);
+    boneWeights.set(this.renderBoneWeights!, 0);
+    boneWeights.set(hair.boneWeights, bodyRvCount * 4);
+
+    const bodyTris = Math.floor(bodyIdxCount / 3);
+    const hairTris = Math.floor(hair.indexCount / 3);
+    const triangleMaterials = new Uint8Array(bodyTris + hairTris);
+    if (this.triangleMaterials) {
+      triangleMaterials.set(this.triangleMaterials, 0);
+    }
+    triangleMaterials.set(hair.triangleMaterials, bodyTris);
+
+    return {
+      positions,
+      normals,
+      tangents,
+      uv0,
+      outlineOct,
+      outlineParams,
+      indices,
+      boneIndices,
+      boneWeights,
+      triangleMaterials,
+      extraVerts: hair.vertCount,
+    };
   }
 
   exportGlb(recipe: CharacterRecipe, includeTestAnimation = true): ArrayBuffer {
@@ -420,10 +689,11 @@ export class CharacterStack {
     }
 
     const baked = this.ensureBakedRest(recipe);
+    const hair = this.ensureHair(recipe, baked, false, false);
     const table = this.renderTable;
 
     // GltfPacker applies recipe.export.flipOutlineV directly, so compute unflipped tangent-space oct normals here.
-    const attrs = computeRenderGeometryAttributes(
+    const bodyAttrs = computeRenderGeometryAttributes(
       baked.mesh,
       table,
       this.baseIndices,
@@ -431,7 +701,8 @@ export class CharacterStack {
       recipe.materials.faceNormalTransfer,
     );
 
-    const splitMorphs = this.buildSplitMorphs(baked);
+    const merged = this.mergeBodyAndHairForExport(bodyAttrs, hair);
+    const splitMorphs = this.buildSplitMorphs(baked, merged.extraVerts);
 
     const controlRigMeta = recipe.export.embedControlRigMeta
       ? buildControlRigMeta(this.bundle.manifest, baked.joints)
@@ -446,15 +717,15 @@ export class CharacterStack {
 
     return packGlb({
       meshName: `${this.bundle.manifest.id}_Body`,
-      positions: attrs.positions,
-      normals: attrs.normals,
-      tangents: attrs.tangents,
-      uv0: attrs.uv0,
-      outlineOct: attrs.outlineOct,
-      outlineParams: attrs.outlineParams,
-      indices: this.baseIndices,
-      renderBoneIndices: this.renderBoneIndices,
-      renderBoneWeights: this.renderBoneWeights,
+      positions: merged.positions,
+      normals: merged.normals,
+      tangents: merged.tangents,
+      uv0: merged.uv0,
+      outlineOct: merged.outlineOct,
+      outlineParams: merged.outlineParams,
+      indices: merged.indices,
+      renderBoneIndices: merged.boneIndices,
+      renderBoneWeights: merged.boneWeights,
       joints: baked.joints,
       morphs: splitMorphs,
       materials: recipe.materials,
@@ -480,9 +751,10 @@ export class CharacterStack {
     }
 
     const baked = this.ensureBakedRest(recipe, true);
+    const hair = this.ensureHair(recipe, baked, true, false);
     const table = this.renderTable;
 
-    const attrs = computeRenderGeometryAttributes(
+    const bodyAttrs = computeRenderGeometryAttributes(
       baked.mesh,
       table,
       this.baseIndices,
@@ -490,7 +762,8 @@ export class CharacterStack {
       recipe.materials.faceNormalTransfer,
     );
 
-    const splitMorphs = this.buildSplitMorphs(baked);
+    const merged = this.mergeBodyAndHairForExport(bodyAttrs, hair);
+    const splitMorphs = this.buildSplitMorphs(baked, merged.extraVerts);
 
     const controlRigMeta = recipe.export.embedControlRigMeta
       ? buildControlRigMeta(this.bundle.manifest, baked.joints)
@@ -507,16 +780,16 @@ export class CharacterStack {
 
     return packVrm({
       meshName: `${this.bundle.manifest.id}_Body`,
-      positions: attrs.positions,
-      normals: attrs.normals,
-      tangents: attrs.tangents,
-      uv0: attrs.uv0,
-      outlineOct: attrs.outlineOct,
-      outlineParams: attrs.outlineParams,
-      indices: this.baseIndices,
-      triangleMaterials: this.triangleMaterials ?? undefined,
-      renderBoneIndices: this.renderBoneIndices,
-      renderBoneWeights: this.renderBoneWeights,
+      positions: merged.positions,
+      normals: merged.normals,
+      tangents: merged.tangents,
+      uv0: merged.uv0,
+      outlineOct: merged.outlineOct,
+      outlineParams: merged.outlineParams,
+      indices: merged.indices,
+      triangleMaterials: merged.triangleMaterials,
+      renderBoneIndices: merged.boneIndices,
+      renderBoneWeights: merged.boneWeights,
       joints: baked.joints,
       morphs: splitMorphs,
       materials: recipe.materials,

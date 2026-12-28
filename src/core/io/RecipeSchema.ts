@@ -1,4 +1,7 @@
 import {
+  HAIR_PRESETS,
+  HAIR_PROFILES,
+  HAIR_TIP_MODES,
   STANDARD_EXPRESSION_NAMES,
   type CharacterRecipe,
   type ExportSettings,
@@ -6,6 +9,10 @@ import {
   type EyeGazeParams,
   type FaceParams,
   type FaceShapeParams,
+  type HairParams,
+  type HairPresetId,
+  type HairProfileType,
+  type HairTipMode,
   type MaterialPalette,
   type PosePreviewState,
   type ProportionParams,
@@ -49,6 +56,30 @@ export const MATERIAL_RAMP_BOUNDS = {
   rimIntensity: { min: 0, max: 1 },
   faceNormalTransfer: { min: 0, max: 1 },
 } as const;
+
+export const HAIR_BOUNDS = {
+  length: { min: 0.4, max: 2.0 },
+  volume: { min: 0.5, max: 1.8 },
+  bangsLength: { min: 0.3, max: 1.6 },
+  strandWidth: { min: 0.5, max: 1.8 },
+  strandCount: { min: 8, max: 48 },
+  scalpOffset: { min: 0.002, max: 0.025 },
+} as const;
+
+export function createDefaultHairParams(): HairParams {
+  return {
+    preset: 'none',
+    profile: 'vfold',
+    tipMode: 'pointed',
+    length: 1.0,
+    volume: 1.0,
+    bangsLength: 1.0,
+    strandWidth: 1.0,
+    strandCount: 20,
+    scalpOffset: 0.008,
+    mirrorSymmetry: true,
+  };
+}
 
 export const EXPRESSION_PREVIEW_PRESETS: readonly ExpressionPreviewName[] = [
   'none',
@@ -205,6 +236,7 @@ export function createDefaultRecipe(archetypeMeta: RecipeArchetypeMeta): Charact
       headScale: 1.0,
     },
     face: createDefaultFaceParams(eyePivotOffset),
+    hair: createDefaultHairParams(),
     materials: { ...DEFAULT_ANIME_PALETTE },
     pose: {
       enabled: false,
@@ -266,6 +298,18 @@ export function cloneRecipe(recipe: CharacterRecipe): CharacterRecipe {
         preset: recipe.face.expression.preset,
         weight: recipe.face.expression.weight,
       },
+    },
+    hair: {
+      preset: recipe.hair.preset,
+      profile: recipe.hair.profile,
+      tipMode: recipe.hair.tipMode,
+      length: recipe.hair.length,
+      volume: recipe.hair.volume,
+      bangsLength: recipe.hair.bangsLength,
+      strandWidth: recipe.hair.strandWidth,
+      strandCount: recipe.hair.strandCount,
+      scalpOffset: recipe.hair.scalpOffset,
+      mirrorSymmetry: recipe.hair.mirrorSymmetry,
     },
     materials: {
       skinBase: recipe.materials.skinBase,
@@ -489,6 +533,80 @@ export function validateRecipe(value: unknown): CharacterRecipe {
     face = { shape, eyePivotOffset, eyeGaze, expression };
   }
 
+  // Backward-compatible hair section (defaults to preset: 'none' if omitted)
+  let hair: HairParams;
+  if (value.hair === undefined) {
+    hair = createDefaultHairParams();
+  } else {
+    if (!isRecord(value.hair)) {
+      throw new Error('Invalid recipe field "hair": expected object');
+    }
+    const dHair = createDefaultHairParams();
+    const preset = value.hair.preset ?? dHair.preset;
+    if (typeof preset !== 'string' || !HAIR_PRESETS.includes(preset as HairPresetId)) {
+      throw new Error(`Invalid recipe field "hair.preset": got ${String(preset)}`);
+    }
+    const profile = value.hair.profile ?? dHair.profile;
+    if (typeof profile !== 'string' || !HAIR_PROFILES.includes(profile as HairProfileType)) {
+      throw new Error(`Invalid recipe field "hair.profile": got ${String(profile)}`);
+    }
+    const tipMode = value.hair.tipMode ?? dHair.tipMode;
+    if (typeof tipMode !== 'string' || !HAIR_TIP_MODES.includes(tipMode as HairTipMode)) {
+      throw new Error(`Invalid recipe field "hair.tipMode": got ${String(tipMode)}`);
+    }
+    const strandCountRaw = value.hair.strandCount ?? dHair.strandCount;
+    if (
+      typeof strandCountRaw !== 'number' ||
+      !Number.isInteger(strandCountRaw) ||
+      strandCountRaw < HAIR_BOUNDS.strandCount.min ||
+      strandCountRaw > HAIR_BOUNDS.strandCount.max
+    ) {
+      throw new Error(
+        `Invalid recipe field "hair.strandCount": expected integer in [${HAIR_BOUNDS.strandCount.min}, ${HAIR_BOUNDS.strandCount.max}], got ${String(strandCountRaw)}`,
+      );
+    }
+    hair = {
+      preset: preset as HairPresetId,
+      profile: profile as HairProfileType,
+      tipMode: tipMode as HairTipMode,
+      length: assertBoundedNumber(
+        value.hair.length ?? dHair.length,
+        'hair.length',
+        HAIR_BOUNDS.length.min,
+        HAIR_BOUNDS.length.max,
+      ),
+      volume: assertBoundedNumber(
+        value.hair.volume ?? dHair.volume,
+        'hair.volume',
+        HAIR_BOUNDS.volume.min,
+        HAIR_BOUNDS.volume.max,
+      ),
+      bangsLength: assertBoundedNumber(
+        value.hair.bangsLength ?? dHair.bangsLength,
+        'hair.bangsLength',
+        HAIR_BOUNDS.bangsLength.min,
+        HAIR_BOUNDS.bangsLength.max,
+      ),
+      strandWidth: assertBoundedNumber(
+        value.hair.strandWidth ?? dHair.strandWidth,
+        'hair.strandWidth',
+        HAIR_BOUNDS.strandWidth.min,
+        HAIR_BOUNDS.strandWidth.max,
+      ),
+      strandCount: strandCountRaw,
+      scalpOffset: assertBoundedNumber(
+        value.hair.scalpOffset ?? dHair.scalpOffset,
+        'hair.scalpOffset',
+        HAIR_BOUNDS.scalpOffset.min,
+        HAIR_BOUNDS.scalpOffset.max,
+      ),
+      mirrorSymmetry:
+        value.hair.mirrorSymmetry === undefined
+          ? dHair.mirrorSymmetry
+          : assertBoolean(value.hair.mirrorSymmetry, 'hair.mirrorSymmetry'),
+    };
+  }
+
   if (!isRecord(value.materials)) {
     throw new Error('Invalid recipe field "materials": expected object');
   }
@@ -601,6 +719,7 @@ export function validateRecipe(value: unknown): CharacterRecipe {
     archetype,
     proportions,
     face,
+    hair,
     materials,
     pose,
     export: exportSettings,
@@ -653,6 +772,16 @@ export function recipesEqual(a: CharacterRecipe, b: CharacterRecipe): boolean {
     a.face.eyeGaze.pitch === b.face.eyeGaze.pitch &&
     a.face.expression.preset === b.face.expression.preset &&
     a.face.expression.weight === b.face.expression.weight &&
+    a.hair.preset === b.hair.preset &&
+    a.hair.profile === b.hair.profile &&
+    a.hair.tipMode === b.hair.tipMode &&
+    a.hair.length === b.hair.length &&
+    a.hair.volume === b.hair.volume &&
+    a.hair.bangsLength === b.hair.bangsLength &&
+    a.hair.strandWidth === b.hair.strandWidth &&
+    a.hair.strandCount === b.hair.strandCount &&
+    a.hair.scalpOffset === b.hair.scalpOffset &&
+    a.hair.mirrorSymmetry === b.hair.mirrorSymmetry &&
     a.materials.skinBase === b.materials.skinBase &&
     a.materials.skinShadow === b.materials.skinShadow &&
     a.materials.outlineColor === b.materials.outlineColor &&

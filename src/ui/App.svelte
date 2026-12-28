@@ -1,19 +1,26 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import type {
-    CharacterRecipe,
-    ExpressionPreviewName,
-    FaceShapeParams,
-    MaterialPalette,
-    OutlinePackingMode,
-    ProportionParams,
-    SkinningMode,
+  import {
+    HAIR_PRESETS,
+    HAIR_PROFILES,
+    HAIR_TIP_MODES,
+    type CharacterRecipe,
+    type ExpressionPreviewName,
+    type FaceShapeParams,
+    type HairPresetId,
+    type HairProfileType,
+    type HairTipMode,
+    type MaterialPalette,
+    type OutlinePackingMode,
+    type ProportionParams,
+    type SkinningMode,
   } from '../core/types.ts';
   import {
     EXPRESSION_PREVIEW_PRESETS,
     EYE_GAZE_BOUNDS,
     EYE_PIVOT_BOUNDS,
     FACE_SHAPE_BOUNDS,
+    HAIR_BOUNDS,
     MATERIAL_RAMP_BOUNDS,
     PROPORTION_BOUNDS,
     RecipeHistory,
@@ -32,9 +39,19 @@
 
   type ProportionKey = keyof ProportionParams;
   type FaceShapeKey = keyof FaceShapeParams;
+  type HairSliderKey = 'length' | 'volume' | 'bangsLength' | 'strandWidth' | 'strandCount' | 'scalpOffset';
   type RampKey = 'shadeShift' | 'shadeToony' | 'rimIntensity' | 'faceNormalTransfer';
   type ColorKey = 'skinBase' | 'skinShadow' | 'outlineColor' | 'eyeColor' | 'rimColor' | 'hairColor' | 'lipColor' | 'browColor';
   type PoseClip = CharacterRecipe['pose']['clipName'];
+
+  const HAIR_SLIDERS: Array<{ key: HairSliderKey; label: string; min: number; max: number; step: number }> = [
+    { key: 'length', label: 'Hair Length', min: HAIR_BOUNDS.length.min, max: HAIR_BOUNDS.length.max, step: 0.02 },
+    { key: 'volume', label: 'Hair Volume', min: HAIR_BOUNDS.volume.min, max: HAIR_BOUNDS.volume.max, step: 0.02 },
+    { key: 'bangsLength', label: 'Bangs Length', min: HAIR_BOUNDS.bangsLength.min, max: HAIR_BOUNDS.bangsLength.max, step: 0.02 },
+    { key: 'strandWidth', label: 'Strand Width', min: HAIR_BOUNDS.strandWidth.min, max: HAIR_BOUNDS.strandWidth.max, step: 0.02 },
+    { key: 'strandCount', label: 'Strand Count', min: HAIR_BOUNDS.strandCount.min, max: HAIR_BOUNDS.strandCount.max, step: 1 },
+    { key: 'scalpOffset', label: 'Scalp Offset', min: HAIR_BOUNDS.scalpOffset.min, max: HAIR_BOUNDS.scalpOffset.max, step: 0.001 },
+  ];
 
   const PROPORTION_SLIDERS: Array<{ key: ProportionKey; label: string; min: number; max: number }> = [
     { key: 'height', label: 'Height', min: PROPORTION_BOUNDS.height.min, max: PROPORTION_BOUNDS.height.max },
@@ -270,6 +287,42 @@
       workerClient?.update(recipe);
     } else {
       applyRecipeCommand('Adjust Expression Weight', next);
+    }
+  }
+
+  function handleHairPresetChange(preset: HairPresetId): void {
+    const next = cloneRecipe(recipe);
+    next.hair.preset = preset;
+    applyRecipeCommand(`Hair Preset (${preset})`, next);
+  }
+
+  function handleHairProfileChange(profile: HairProfileType): void {
+    const next = cloneRecipe(recipe);
+    next.hair.profile = profile;
+    applyRecipeCommand(`Hair Profile (${profile})`, next);
+  }
+
+  function handleHairTipModeChange(tipMode: HairTipMode): void {
+    const next = cloneRecipe(recipe);
+    next.hair.tipMode = tipMode;
+    applyRecipeCommand(`Hair Tips (${tipMode})`, next);
+  }
+
+  function handleHairMirrorToggle(checked: boolean): void {
+    const next = cloneRecipe(recipe);
+    next.hair.mirrorSymmetry = checked;
+    applyRecipeCommand('Toggle Hair Symmetry', next);
+  }
+
+  function handleHairSliderInput(key: HairSliderKey, label: string, value: number): void {
+    const next = cloneRecipe(recipe);
+    next.hair[key] = key === 'strandCount' ? Math.round(value) : value;
+    if (dragGuard.isDragging()) {
+      dragGuard.moveDrag(next);
+      recipe = history.getCurrent();
+      workerClient?.update(recipe);
+    } else {
+      applyRecipeCommand(`Adjust ${label}`, next);
     }
   }
 
@@ -881,6 +934,98 @@
             onchange={handleSliderPointerUp}
           />
         </div>
+      </section>
+
+      <section class="section">
+        <div class="section-header">
+          <span>Hair</span>
+        </div>
+
+        <div class="control-row">
+          <span>Preset</span>
+          <select
+            value={recipe.hair.preset}
+            onchange={(e) =>
+              handleHairPresetChange(
+                (e.currentTarget as HTMLSelectElement).value as HairPresetId,
+              )}
+          >
+            {#each HAIR_PRESETS as preset (preset)}
+              <option value={preset}>{preset}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="segmented four">
+          {#each HAIR_PROFILES as prof (prof)}
+            <button
+              class={['seg-btn', recipe.hair.profile === prof && 'active']}
+              onclick={() => handleHairProfileChange(prof)}
+            >
+              {prof}
+            </button>
+          {/each}
+        </div>
+
+        <div class="control-row">
+          <span>Tips</span>
+          <div class="segmented" style="width: 150px">
+            {#each HAIR_TIP_MODES as mode (mode)}
+              <button
+                class={['seg-btn', recipe.hair.tipMode === mode && 'active']}
+                onclick={() => handleHairTipModeChange(mode)}
+              >
+                {mode}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <div class="control-row">
+          <label class="toggle-label">
+            <input
+              type="checkbox"
+              checked={recipe.hair.mirrorSymmetry}
+              onchange={(e) =>
+                handleHairMirrorToggle(
+                  (e.currentTarget as HTMLInputElement).checked,
+                )}
+            />
+            <span>Mirror Hair Symmetry</span>
+          </label>
+        </div>
+
+        {#each HAIR_SLIDERS as item (item.key)}
+          <div class="slider-row">
+            <div class="slider-label-row">
+              <span>{item.label}</span>
+              <span class="slider-value">
+                {item.key === 'strandCount'
+                  ? recipe.hair.strandCount
+                  : item.key === 'scalpOffset'
+                    ? `${(recipe.hair.scalpOffset * 1000).toFixed(1)} mm`
+                    : `${recipe.hair[item.key].toFixed(2)}×`}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={item.min}
+              max={item.max}
+              step={item.step}
+              value={recipe.hair[item.key]}
+              onpointerdown={() => handleSliderPointerDown(item.label)}
+              oninput={(e) =>
+                handleHairSliderInput(
+                  item.key,
+                  item.label,
+                  Number((e.currentTarget as HTMLInputElement).value),
+                )}
+              onpointerup={handleSliderPointerUp}
+              onpointercancel={handleSliderPointerCancel}
+              onchange={handleSliderPointerUp}
+            />
+          </div>
+        {/each}
       </section>
 
       <section class="section">

@@ -248,9 +248,10 @@ export class WorkerRuntime {
           });
           const table = this.stack.getRenderVertexTable();
           if (table) {
+            const counts = this.stack.getSnapshotCountsForRecipe(msg.recipe);
             const slot = this.pool.acquire(
-              table.renderVertCount,
-              this.stack.getIndexCount(),
+              counts.renderVertCount,
+              counts.indexCount,
             );
             const snapshot = this.stack.evaluate(msg.recipe, slot);
             out.push({ type: 'snapshot', snapshot });
@@ -273,9 +274,10 @@ export class WorkerRuntime {
         if (!table) {
           throw new Error('WorkerRuntime: received update before init');
         }
+        const counts = this.stack.getSnapshotCountsForRecipe(updateMsg.recipe);
         const slot = this.pool.acquire(
-          table.renderVertCount,
-          this.stack.getIndexCount(),
+          counts.renderVertCount,
+          counts.indexCount,
         );
         const snapshot = this.stack.evaluate(updateMsg.recipe, slot);
         out.push({ type: 'snapshot', snapshot });

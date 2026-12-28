@@ -257,6 +257,39 @@ export interface FaceParams {
   expression: ExpressionPreviewState;
 }
 
+export const HAIR_PRESETS = [
+  'none',
+  'short_bob',
+  'long_straight',
+  'side_swept',
+  'spiky',
+] as const;
+export type HairPresetId = (typeof HAIR_PRESETS)[number];
+
+export const HAIR_PROFILES = [
+  'vfold',
+  'diamond',
+  'crescent',
+  'beveled',
+] as const;
+export type HairProfileType = (typeof HAIR_PROFILES)[number];
+
+export const HAIR_TIP_MODES = ['blunt', 'pointed'] as const;
+export type HairTipMode = (typeof HAIR_TIP_MODES)[number];
+
+export interface HairParams {
+  preset: HairPresetId;
+  profile: HairProfileType;
+  tipMode: HairTipMode;
+  length: number;          // [0.4..2.0], default 1.0
+  volume: number;          // [0.5..1.8], default 1.0
+  bangsLength: number;     // [0.3..1.6], default 1.0
+  strandWidth: number;     // [0.5..1.8], default 1.0
+  strandCount: number;     // integer [8..48], default 20
+  scalpOffset: number;     // meters [0.002..0.025], default 0.008
+  mirrorSymmetry: boolean; // default true
+}
+
 export interface MaterialPalette {
   skinBase: string;
   skinShadow: string;
@@ -297,6 +330,7 @@ export interface CharacterRecipe {
   };
   proportions: ProportionParams;
   face: FaceParams;
+  hair: HairParams;
   materials: MaterialPalette;
   pose: PosePreviewState;
   export: ExportSettings;
