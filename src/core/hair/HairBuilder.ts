@@ -1,3 +1,4 @@
+import { findJointByPriority } from '../rig/JointLookup.ts';
 import {
   MaterialSlot,
   VertFlag,
@@ -739,7 +740,8 @@ export function generateBasicHair(
 
   const bounds = computeHeadFaceBounds(bodyMesh, joints);
   const headJointIdx = findJointIndex(joints, /^head$/i, 0);
-  const chestJointIdx = findJointIndex(joints, /^(chest|upper_?chest|neck|spine)$/i, headJointIdx);
+  const chestIdx = findJointByPriority(joints, /^chest$/i, /^upper_?chest$/i, /^neck$/i, /^spine/i);
+  const chestJointIdx = chestIdx >= 0 ? chestIdx : headJointIdx;
   const acc = new HairMeshAccumulator();
   const profilePts = getHairProfilePoints(hair.profile);
   const boneChains: HairBoneChainDef[] = [];

@@ -1,3 +1,4 @@
+import { findJointByPriority } from '../rig/JointLookup.ts';
 import {
   HeFlag,
   VertFlag,
@@ -66,7 +67,8 @@ export function applyLimbAnatomy(
     return;
   }
 
-  const hipsPos = findJointPos(joints, /^(hips|pelvis|root)$/i, [0, 0.90, 0]);
+  const hipsIdx = findJointByPriority(joints, /^(hips|pelvis)$/i, /^root$/i);
+  const hipsPos = hipsIdx >= 0 ? joints[hipsIdx].restWorldPos : ([0, 0.90, 0] as Vec3Tuple);
   const spinePos = findJointPos(joints, /^spine/i, [0, 1.05, 0]);
   const chestPos = findJointPos(joints, /^chest|^upper_?chest/i, [0, 1.24, 0]);
   const upperArmL = findJointPos(joints, /^upper_?arm_?l/i, [0.16, 1.34, 0]);
