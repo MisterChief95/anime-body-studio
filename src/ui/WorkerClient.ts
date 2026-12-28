@@ -203,6 +203,22 @@ export class WorkerClient {
     });
   }
 
+  exportVrm(recipe: CharacterRecipe): Promise<ArrayBuffer> {
+    if (this.disposed) {
+      return Promise.reject(new Error('WorkerClient has been disposed'));
+    }
+    const requestId = this.nextRequestId++;
+    const msg: WorkerInMessage = {
+      type: 'export_vrm',
+      recipe: cloneRecipe(recipe),
+      requestId,
+    };
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      this.pendingExports.set(requestId, { resolve, reject });
+      this.worker.postMessage(msg);
+    });
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -224,6 +240,14 @@ export class WorkerClient {
         if (pending) {
           this.pendingExports.delete(msg.requestId);
           pending.resolve(msg.glb);
+        }
+        break;
+      }
+      case 'vrm_ready': {
+        const pending = this.pendingExports.get(msg.requestId);
+        if (pending) {
+          this.pendingExports.delete(msg.requestId);
+          pending.resolve(msg.vrm);
         }
         break;
       }

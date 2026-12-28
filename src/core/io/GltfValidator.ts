@@ -82,6 +82,9 @@ export interface GltfAnimation {
 
 export interface GltfRootJson {
   asset?: { version?: string; generator?: string };
+  extensionsUsed?: string[];
+  extensionsRequired?: string[];
+  extensions?: Record<string, unknown>;
   scene?: number;
   scenes?: { name?: string; nodes?: number[] }[];
   nodes?: GltfNode[];
@@ -623,8 +626,10 @@ export function validateGlb(
     errors.push('GLB contains no meshes');
   }
 
+  const seenPositionAccessors = new Set<number>();
   for (let m = 0; m < meshes.length; m++) {
     const mesh = meshes[m];
+    let meshMorphCount = 0;
     const meshNode = nodes.find((n) => n.mesh === m);
     const skinIdx = meshNode?.skin;
     const meshSkinJointCount =
@@ -649,7 +654,10 @@ export function validateGlb(
       }
 
       const vertCount = posDec.count;
-      stats.vertexCount += vertCount;
+      if (!seenPositionAccessors.has(posIdx)) {
+        seenPositionAccessors.add(posIdx);
+        stats.vertexCount += vertCount;
+      }
 
       if (attrs.NORMAL === undefined) {
         errors.push(`mesh[${m}].primitive[${p}] missing NORMAL`);
@@ -776,7 +784,9 @@ export function validateGlb(
 
       // Morph targets check
       if (prim.targets) {
-        stats.morphTargetCount += prim.targets.length;
+        if (prim.targets.length > meshMorphCount) {
+          meshMorphCount = prim.targets.length;
+        }
         for (let t = 0; t < prim.targets.length; t++) {
           const target = prim.targets[t];
           if (target.POSITION === undefined) {
@@ -800,6 +810,7 @@ export function validateGlb(
         }
       }
     }
+    stats.morphTargetCount += meshMorphCount;
   }
 
   // 5. Validate animations

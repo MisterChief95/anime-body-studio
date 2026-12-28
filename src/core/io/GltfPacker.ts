@@ -51,6 +51,11 @@ export interface GlbAnimationInput {
   channels: GlbAnimationChannelInput[];
 }
 
+export interface GlbPrimitiveGroupInput {
+  materialIndex: number;
+  indices: Uint32Array | Uint16Array;
+}
+
 export interface GlbExportInput {
   meshName?: string;
   positions: Float32Array;
@@ -68,6 +73,19 @@ export interface GlbExportInput {
   exportSettings: ExportSettings;
   controlRigMeta?: ControlRigMeta;
   testAnimation?: GlbAnimationInput;
+  /** Optional multi-material primitive split sharing the single vertex stream. */
+  primitiveGroups?: GlbPrimitiveGroupInput[];
+  /** Optional pre-built glTF material definitions (used by VrmPacker MToon export). */
+  materialDefs?: Record<string, unknown>[];
+}
+
+export interface BuiltGlbDocument {
+  gltfJson: Record<string, unknown>;
+  binBytes: Uint8Array;
+  armatureNodeIndex: number;
+  meshNodeIndex: number;
+  skinJointNodeIndices: number[];
+  morphNames: string[];
 }
 
 /**
@@ -113,7 +131,7 @@ function srgbChannelToLinear(c: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
-function parseHexToLinearRgba(hex: string): [number, number, number, number] {
+export function parseHexToLinearRgba(hex: string): [number, number, number, number] {
   const clean = hex.startsWith('#') ? hex.slice(1) : hex;
   let r = 1;
   let g = 1;
@@ -408,10 +426,10 @@ interface GltfNodeJson {
 }
 
 /**
- * Pure zero-dependency binary glTF 2.0 (.glb) exporter.
- * Enforces unit-scale skeleton nodes, compliant outline packing, and strict binary alignment.
+ * Builds the glTF 2.0 JSON document and aligned BIN buffer for a skinned character.
+ * Shared by `packGlb` and `packVrm`.
  */
-export function packGlb(input: GlbExportInput): ArrayBuffer {
+export function buildGlbDocument(input: GlbExportInput): BuiltGlbDocument {
   const renderVertCount = Math.floor(input.positions.length / 3);
   if (renderVertCount === 0 || input.positions.length !== renderVertCount * 3) {
     throw new Error('packGlb: positions must have non-zero length divisible by 3');
@@ -760,41 +778,92 @@ export function packGlb(input: GlbExportInput): ArrayBuffer {
     skin: 0,
   });
 
-  // 7. Material
+  // 7. Material(s)
   const baseColorFactor = parseHexToLinearRgba(input.materials.skinBase);
-  const materials = [
-    {
-      name: 'AnimeSkin',
-      pbrMetallicRoughness: {
-        baseColorFactor,
-        metallicFactor: 0.0,
-        roughnessFactor: 0.85,
-      },
-      extras: {
-        animePalette: {
-          skinBase: input.materials.skinBase,
-          skinShadow: input.materials.skinShadow,
-          outlineColor: input.materials.outlineColor,
-          eyeColor: input.materials.eyeColor,
-        },
-      },
-    },
-  ];
+  const materials: Record<string, unknown>[] =
+    input.materialDefs && input.materialDefs.length > 0
+      ? input.materialDefs
+      : [
+          {
+            name: 'AnimeSkin',
+            pbrMetallicRoughness: {
+              baseColorFactor,
+              metallicFactor: 0.0,
+              roughnessFactor: 0.85,
+            },
+            extras: {
+              animePalette: {
+                skinBase: input.materials.skinBase,
+                skinShadow: input.materials.skinShadow,
+                outlineColor: input.materials.outlineColor,
+                eyeColor: input.materials.eyeColor,
+                hairColor: input.materials.hairColor,
+                lipColor: input.materials.lipColor,
+                browColor: input.materials.browColor,
+                rimColor: input.materials.rimColor,
+                shadeShift: input.materials.shadeShift,
+                shadeToony: input.materials.shadeToony,
+                rimIntensity: input.materials.rimIntensity,
+                faceNormalTransfer: input.materials.faceNormalTransfer,
+              },
+            },
+          },
+        ];
 
-  // 8. Primitive & Mesh
-  const primitive: Record<string, unknown> = {
-    attributes,
-    indices: indicesAccessor,
-    material: 0,
-    mode: 4, // TRIANGLES
-  };
-  if (targets.length > 0) {
-    primitive.targets = targets;
+  // 8. Primitive(s) & Mesh
+  const primitives: Record<string, unknown>[] = [];
+  if (input.primitiveGroups && input.primitiveGroups.length > 0) {
+    for (let g = 0; g < input.primitiveGroups.length; g++) {
+      const group = input.primitiveGroups[g];
+      if (group.indices.length === 0) continue;
+      if (group.indices.length % 3 !== 0) {
+        throw new Error(`packGlb: primitiveGroup[${g}] indices length must be a multiple of 3`);
+      }
+      if (group.materialIndex < 0 || group.materialIndex >= materials.length) {
+        throw new Error(`packGlb: primitiveGroup[${g}] invalid materialIndex ${group.materialIndex}`);
+      }
+      let groupMaxIdx = 0;
+      for (let i = 0; i < group.indices.length; i++) {
+        const idx = group.indices[i];
+        if (!Number.isInteger(idx) || idx < 0 || idx >= renderVertCount) {
+          throw new Error(`packGlb: primitiveGroup[${g}] index ${idx} out of range`);
+        }
+        if (idx > groupMaxIdx) groupMaxIdx = idx;
+      }
+      const groupIndicesAccessor =
+        groupMaxIdx < 65535
+          ? addUint16Accessor(group.indices, 'SCALAR', 1, GLTF_TARGET.ELEMENT_ARRAY_BUFFER)
+          : addUint32Accessor(group.indices, 'SCALAR', 1, GLTF_TARGET.ELEMENT_ARRAY_BUFFER);
+
+      const prim: Record<string, unknown> = {
+        attributes,
+        indices: groupIndicesAccessor,
+        material: group.materialIndex,
+        mode: 4, // TRIANGLES
+      };
+      if (targets.length > 0) {
+        prim.targets = targets;
+      }
+      primitives.push(prim);
+    }
+  }
+
+  if (primitives.length === 0) {
+    const primitive: Record<string, unknown> = {
+      attributes,
+      indices: indicesAccessor,
+      material: 0,
+      mode: 4, // TRIANGLES
+    };
+    if (targets.length > 0) {
+      primitive.targets = targets;
+    }
+    primitives.push(primitive);
   }
 
   const meshObj: Record<string, unknown> = {
     name: meshName,
-    primitives: [primitive],
+    primitives,
   };
   if (targets.length > 0) {
     meshObj.weights = new Array<number>(targets.length).fill(0);
@@ -920,12 +989,29 @@ export function packGlb(input: GlbExportInput): ArrayBuffer {
     gltfJson.animations = animations;
   }
 
-  // Encode JSON chunk padded with ASCII spaces (0x20) to 4-byte boundary
+  return {
+    gltfJson,
+    binBytes,
+    armatureNodeIndex,
+    meshNodeIndex,
+    skinJointNodeIndices,
+    morphNames,
+  };
+}
+
+/**
+ * Encodes a glTF JSON document and 4-byte-padded BIN chunk into a binary GLB ArrayBuffer.
+ */
+export function encodeGlbFromDocument(
+  gltfJson: Record<string, unknown>,
+  binBytes: Uint8Array,
+): ArrayBuffer {
   const encoder = new TextEncoder();
   const rawJsonBytes = encoder.encode(JSON.stringify(gltfJson));
   const jsonPad = (4 - (rawJsonBytes.byteLength & 3)) & 3;
   const jsonChunkLength = rawJsonBytes.byteLength + jsonPad;
-  const binChunkLength = binBytes.byteLength; // already 4-byte padded
+  const binPad = (4 - (binBytes.byteLength & 3)) & 3;
+  const binChunkLength = binBytes.byteLength + binPad;
 
   const totalLength = 12 + 8 + jsonChunkLength + 8 + binChunkLength;
   const out = new ArrayBuffer(totalLength);
@@ -937,7 +1023,7 @@ export function packGlb(input: GlbExportInput): ArrayBuffer {
   outView.setUint32(4, GLB_VERSION, true);
   outView.setUint32(8, totalLength, true);
 
-  // Chunk 0: JSON
+  // Chunk 0: JSON (space-padded per glTF 2.0 spec)
   let offset = 12;
   outView.setUint32(offset, jsonChunkLength, true);
   outView.setUint32(offset + 4, GLB_CHUNK_JSON, true);
@@ -948,11 +1034,20 @@ export function packGlb(input: GlbExportInput): ArrayBuffer {
   }
   offset += jsonChunkLength;
 
-  // Chunk 1: BIN
+  // Chunk 1: BIN (zero-padded per glTF 2.0 spec)
   outView.setUint32(offset, binChunkLength, true);
   outView.setUint32(offset + 4, GLB_CHUNK_BIN, true);
   offset += 8;
   outBytes.set(binBytes, offset);
 
   return out;
+}
+
+/**
+ * Pure zero-dependency binary glTF 2.0 (.glb) exporter.
+ * Enforces unit-scale skeleton nodes, compliant outline packing, and strict binary alignment.
+ */
+export function packGlb(input: GlbExportInput): ArrayBuffer {
+  const doc = buildGlbDocument(input);
+  return encodeGlbFromDocument(doc.gltfJson, doc.binBytes);
 }

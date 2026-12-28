@@ -91,6 +91,12 @@ function createOutlineNormalLocalNode(uFlipOutlineV: FloatUniformNode) {
 export function createAnimeToonMaterial(palette: MaterialPalette): AnimeToonMaterial {
   const uSkinBase = uniform(new Color(palette.skinBase));
   const uSkinShadow = uniform(new Color(palette.skinShadow));
+  const uEyeColor = uniform(new Color(palette.eyeColor));
+  const uHairColor = uniform(new Color(palette.hairColor));
+  const uRimColor = uniform(new Color(palette.rimColor));
+  const uShadeShift = uniform(palette.shadeShift);
+  const uShadeToony = uniform(palette.shadeToony);
+  const uRimIntensity = uniform(palette.rimIntensity);
   const uLightDir = uniform(new Vector3(0.45, 0.72, 0.53).normalize());
   const uShadingMode = uniform(0);
   const uFlipOutlineV = uniform(0);
@@ -100,18 +106,35 @@ export function createAnimeToonMaterial(palette: MaterialPalette): AnimeToonMate
     const L = normalize(uLightDir);
     const ndotl = dot(N, L);
 
-    // Crisp anime cel shadow terminator
-    const litMask = smoothstep(0.04, 0.1, ndotl);
-    const celBase = mix(uSkinShadow, uSkinBase, litMask);
+    // Per-vertex material slot selection (0=Face, 1=Eyes, 2=Body, 3=Hair, 4=Clothing)
+    const slot = attribute('matSlot', 'float');
+    const isEye = clamp(float(1.0).sub(abs(slot.sub(1.0))), 0.0, 1.0);
+    const isHair = clamp(float(1.0).sub(abs(slot.sub(3.0))), 0.0, 1.0);
 
-    // Subtle silhouette fresnel rim highlight on lit side
+    const baseCol = mix(mix(uSkinBase, uEyeColor, isEye), uHairColor, isHair);
+    const shadowCol = mix(
+      mix(uSkinShadow, uEyeColor.mul(0.72), isEye),
+      uHairColor.mul(0.7),
+      isHair,
+    );
+
+    // Parameterized anime cel shadow terminator (driven by shadeShift & shadeToony)
+    const halfWidth = mix(float(0.28), float(0.015), clamp(uShadeToony, 0.0, 1.0));
+    const litMask = smoothstep(uShadeShift.sub(halfWidth), uShadeShift.add(halfWidth), ndotl);
+    const celBase = mix(shadowCol, baseCol, litMask);
+
+    // Fresnel rim highlight (suppressed on eyes; replaced with crisp glint)
     const V = normalize(cameraPosition.sub(positionWorld));
     const ndotv = clamp(dot(N, V), 0.0, 1.0);
     const fresnel = pow(float(1.0).sub(ndotv), 4.0);
     const rimMask = smoothstep(0.45, 0.82, fresnel)
       .mul(smoothstep(-0.15, 0.35, ndotl))
-      .mul(0.28);
-    const toonColor = mix(celBase, vec3(1.0, 0.98, 0.96), rimMask);
+      .mul(uRimIntensity)
+      .mul(float(1.0).sub(isEye));
+    const eyeSpec = smoothstep(0.92, 0.97, clamp(dot(N, normalize(L.add(V))), 0.0, 1.0))
+      .mul(isEye)
+      .mul(0.85);
+    const toonColor = mix(celBase, uRimColor, clamp(rimMask.add(eyeSpec), 0.0, 1.0));
 
     // Diagnostic 1: decoded tangent-space outline normal transformed to RGB
     const outlineLocal = createOutlineNormalLocalNode(uFlipOutlineV);
@@ -149,6 +172,12 @@ export function createAnimeToonMaterial(palette: MaterialPalette): AnimeToonMate
   controller.setPalette = (next: MaterialPalette) => {
     uSkinBase.value.set(next.skinBase);
     uSkinShadow.value.set(next.skinShadow);
+    uEyeColor.value.set(next.eyeColor);
+    uHairColor.value.set(next.hairColor);
+    uRimColor.value.set(next.rimColor);
+    uShadeShift.value = next.shadeShift;
+    uShadeToony.value = next.shadeToony;
+    uRimIntensity.value = next.rimIntensity;
   };
   controller.setShadingMode = (mode: ShadingMode) => {
     const nextWireframe = mode === 'wireframe';

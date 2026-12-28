@@ -167,6 +167,9 @@ export function getWorkerOutTransferList(msg: WorkerOutMessage): Transferable[] 
   if (msg.type === 'glb_ready') {
     return [msg.glb];
   }
+  if (msg.type === 'vrm_ready') {
+    return [msg.vrm];
+  }
   return [];
 }
 
@@ -181,6 +184,7 @@ export class WorkerRuntime {
   private pendingRecycles: RecycleBuffersPayload[] = [];
   private initQueue: Extract<WorkerInMessage, { type: 'init' }>[] = [];
   private exportQueue: Extract<WorkerInMessage, { type: 'export_glb' }>[] = [];
+  private exportVrmQueue: Extract<WorkerInMessage, { type: 'export_vrm' }>[] = [];
   private pendingUpdate: Extract<WorkerInMessage, { type: 'update' }> | null = null;
 
   constructor(maxPoolSize = 3) {
@@ -206,6 +210,9 @@ export class WorkerRuntime {
         break;
       case 'export_glb':
         this.exportQueue.push(msg);
+        break;
+      case 'export_vrm':
+        this.exportVrmQueue.push(msg);
         break;
     }
   }
@@ -289,6 +296,24 @@ export class WorkerRuntime {
         try {
           const glb = this.stack.exportGlb(msg.recipe, true);
           out.push({ type: 'glb_ready', requestId: msg.requestId, glb });
+        } catch (err) {
+          out.push({
+            type: 'error',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
+    // 5. Process VRM export requests
+    if (this.exportVrmQueue.length > 0) {
+      const vrmExports = this.exportVrmQueue;
+      this.exportVrmQueue = [];
+      for (let i = 0; i < vrmExports.length; i++) {
+        const msg = vrmExports[i];
+        try {
+          const vrm = this.stack.exportVrm(msg.recipe);
+          out.push({ type: 'vrm_ready', requestId: msg.requestId, vrm });
         } catch (err) {
           out.push({
             type: 'error',

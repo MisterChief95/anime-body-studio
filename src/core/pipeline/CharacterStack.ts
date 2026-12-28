@@ -2,16 +2,28 @@ import type {
   ArchetypeBundle,
   ArchetypeManifest,
   CharacterRecipe,
+  FaceShapeParams,
   ProportionParams,
   QuadMesh,
   RenderSnapshot,
   RenderVertexTable,
+  Vec3Tuple,
 } from '../types.ts';
 import { buildControlRigMeta, loadArchetype } from '../archetypes/ArchetypeLoader.ts';
+import {
+  adaptMorphsTangentSpace,
+  applyExpressionPreview,
+  applyEyeGaze,
+  applyFaceShapeDeformation,
+  computeEyePivots,
+  ensureStandardExpressionMorphs,
+} from '../face/FaceMorphs.ts';
+import { faceOf } from '../mesh/QuadMesh.ts';
 import { buildRenderVertexTable } from '../mesh/RenderVertexTable.ts';
 import { triangulateQuadMesh } from '../mesh/Triangulate.ts';
-import { computeRenderGeometryAttributes } from '../mesh/Normals.ts';
+import { computeRenderGeometryAttributes, computeVertexNormals } from '../mesh/Normals.ts';
 import { createProceduralTestAnimation, packGlb, type GlbMorphTargetInput } from '../io/GltfPacker.ts';
+import { packVrm, type VrmMetaInput } from '../io/VrmPacker.ts';
 import { applyProportionsAndBake, type BakedCharacterRest } from '../rig/Skeleton.ts';
 import { evaluateTestPose, skinMeshDqs, skinMeshLbs } from '../rig/Skinning.ts';
 
@@ -31,12 +43,21 @@ interface BakedRestCacheKey {
   shoulderWidth: number;
   hipWidth: number;
   headScale: number;
+  jawWidth: number;
+  chinLength: number;
+  cheekFullness: number;
+  eyeSize: number;
+  eyeSpacing: number;
+  eyeHeight: number;
+  noseBridge: number;
+  mouthWidth: number;
   bakeTPose: boolean;
 }
 
 function sameBakeKey(
   a: BakedRestCacheKey | null,
   p: ProportionParams,
+  f: FaceShapeParams,
   bakeTPose: boolean,
 ): boolean {
   if (a === null) return false;
@@ -46,18 +67,28 @@ function sameBakeKey(
     a.shoulderWidth === p.shoulderWidth &&
     a.hipWidth === p.hipWidth &&
     a.headScale === p.headScale &&
+    a.jawWidth === f.jawWidth &&
+    a.chinLength === f.chinLength &&
+    a.cheekFullness === f.cheekFullness &&
+    a.eyeSize === f.eyeSize &&
+    a.eyeSpacing === f.eyeSpacing &&
+    a.eyeHeight === f.eyeHeight &&
+    a.noseBridge === f.noseBridge &&
+    a.mouthWidth === f.mouthWidth &&
     a.bakeTPose === bakeTPose
   );
 }
 
 /**
- * Deterministic dirty-stage character evaluator & GLB exporter.
- * Caches RenderVertexTable, triangulated indices, and proportion-baked rest state.
+ * Deterministic dirty-stage character evaluator & GLB/VRM exporter.
+ * Caches RenderVertexTable, triangulated indices, and proportion/face-baked rest state.
  */
 export class CharacterStack {
   private bundle: ArchetypeBundle | null = null;
   private renderTable: RenderVertexTable | null = null;
   private baseIndices: Uint32Array | null = null;
+  private triangleMaterials: Uint8Array | null = null;
+  private renderMaterialSlots: Float32Array | null = null;
   private renderBoneIndices: Uint16Array | null = null;
   private renderBoneWeights: Float32Array | null = null;
 
@@ -66,7 +97,11 @@ export class CharacterStack {
 
   private bakedKey: BakedRestCacheKey | null = null;
   private bakedRest: BakedCharacterRest | null = null;
+  private vrmBakedKey: BakedRestCacheKey | null = null;
+  private vrmBakedRest: BakedCharacterRest | null = null;
 
+  private workPosScratch: Float32Array | null = null;
+  private workNormScratch: Float32Array | null = null;
   private posedPosScratch: Float32Array | null = null;
   private posedNormScratch: Float32Array | null = null;
   private posedWorldScratch: Float32Array | null = null;
@@ -79,8 +114,11 @@ export class CharacterStack {
     const rvCount = table.renderVertCount;
     const renderBoneIndices = new Uint16Array(rvCount * 4);
     const renderBoneWeights = new Float32Array(rvCount * 4);
+    const renderMaterialSlots = new Float32Array(rvCount);
     for (let rv = 0; rv < rvCount; rv++) {
       const mv = table.renderToMeshVert[rv];
+      const he = table.renderToHe[rv];
+      renderMaterialSlots[rv] = bundle.mesh.faceMaterial[faceOf(he)];
       const srcBase = mv * 4;
       const dstBase = rv * 4;
       renderBoneIndices[dstBase] = bundle.mesh.boneIndices[srcBase];
@@ -93,15 +131,30 @@ export class CharacterStack {
       renderBoneWeights[dstBase + 3] = bundle.mesh.boneWeights[srcBase + 3];
     }
 
+    // Triangulate emits exactly 2 triangles per quad in face order [0..faceCount-1].
+    const triCount = Math.floor(indices.length / 3);
+    const triangleMaterials = new Uint8Array(triCount);
+    for (let t = 0; t < triCount; t++) {
+      const faceIdx = t >>> 1;
+      triangleMaterials[t] =
+        faceIdx < bundle.mesh.faceCount ? bundle.mesh.faceMaterial[faceIdx] : 0;
+    }
+
     this.bundle = bundle;
     this.renderTable = table;
     this.baseIndices = indices;
+    this.triangleMaterials = triangleMaterials;
+    this.renderMaterialSlots = renderMaterialSlots;
     this.renderBoneIndices = renderBoneIndices;
     this.renderBoneWeights = renderBoneWeights;
     this.topologyRevision += 1;
 
     this.bakedKey = null;
     this.bakedRest = null;
+    this.vrmBakedKey = null;
+    this.vrmBakedRest = null;
+    this.workPosScratch = new Float32Array(bundle.mesh.vertCount * 3);
+    this.workNormScratch = new Float32Array(bundle.mesh.vertCount * 3);
     this.posedPosScratch = new Float32Array(bundle.mesh.vertCount * 3);
     this.posedNormScratch = new Float32Array(bundle.mesh.vertCount * 3);
     this.posedWorldScratch = new Float32Array(bundle.joints.length * 16);
@@ -129,21 +182,58 @@ export class CharacterStack {
     return this.bakedRest;
   }
 
-  private ensureBakedRest(recipe: CharacterRecipe): BakedCharacterRest {
+  private buildBakedKey(recipe: CharacterRecipe, bakeTPose: boolean): BakedRestCacheKey {
+    const { proportions: p, face } = recipe;
+    const f = face.shape;
+    return {
+      height: p.height,
+      legLength: p.legLength,
+      shoulderWidth: p.shoulderWidth,
+      hipWidth: p.hipWidth,
+      headScale: p.headScale,
+      jawWidth: f.jawWidth,
+      chinLength: f.chinLength,
+      cheekFullness: f.cheekFullness,
+      eyeSize: f.eyeSize,
+      eyeSpacing: f.eyeSpacing,
+      eyeHeight: f.eyeHeight,
+      noseBridge: f.noseBridge,
+      mouthWidth: f.mouthWidth,
+      bakeTPose,
+    };
+  }
+
+  private computeBakedRest(recipe: CharacterRecipe, bakeTPose: boolean): BakedCharacterRest {
     if (!this.bundle) {
       throw new Error('CharacterStack: no archetype loaded (call loadArchetype first)');
     }
-    const { proportions, export: exp } = recipe;
-    if (!sameBakeKey(this.bakedKey, proportions, exp.bakeTPose) || !this.bakedRest) {
-      this.bakedRest = applyProportionsAndBake(this.bundle, proportions, exp.bakeTPose);
-      this.bakedKey = {
-        height: proportions.height,
-        legLength: proportions.legLength,
-        shoulderWidth: proportions.shoulderWidth,
-        hipWidth: proportions.hipWidth,
-        headScale: proportions.headScale,
-        bakeTPose: exp.bakeTPose,
-      };
+    const baked = applyProportionsAndBake(this.bundle, recipe.proportions, bakeTPose);
+    applyFaceShapeDeformation(baked.mesh, baked.joints, recipe.face.shape);
+    const adaptedMorphs = adaptMorphsTangentSpace(this.bundle.mesh, baked.mesh, this.bundle.morphs);
+    const standardMorphs = ensureStandardExpressionMorphs(baked.mesh, baked.joints, adaptedMorphs);
+    return {
+      mesh: baked.mesh,
+      joints: baked.joints,
+      morphs: standardMorphs,
+    };
+  }
+
+  private ensureBakedRest(recipe: CharacterRecipe, forceBakeTPose = false): BakedCharacterRest {
+    if (!this.bundle) {
+      throw new Error('CharacterStack: no archetype loaded (call loadArchetype first)');
+    }
+    const bakeTPose = forceBakeTPose || recipe.export.bakeTPose;
+    if (forceBakeTPose && !recipe.export.bakeTPose) {
+      if (!sameBakeKey(this.vrmBakedKey, recipe.proportions, recipe.face.shape, true) || !this.vrmBakedRest) {
+        this.vrmBakedRest = this.computeBakedRest(recipe, true);
+        this.vrmBakedKey = this.buildBakedKey(recipe, true);
+      }
+      return this.vrmBakedRest;
+    }
+
+    if (!sameBakeKey(this.bakedKey, recipe.proportions, recipe.face.shape, bakeTPose) || !this.bakedRest) {
+      this.bakedRest = this.computeBakedRest(recipe, bakeTPose);
+      this.bakedKey = this.buildBakedKey(recipe, bakeTPose);
     }
     return this.bakedRest;
   }
@@ -162,6 +252,36 @@ export class CharacterStack {
     const indexCount = baseIndices.length;
 
     let activeMesh: QuadMesh = baked.mesh;
+    const hasExpr =
+      recipe.face.expression.preset !== 'none' && recipe.face.expression.weight > 0;
+    const hasGaze =
+      Math.abs(recipe.face.eyeGaze.yaw) >= 1e-5 ||
+      Math.abs(recipe.face.eyeGaze.pitch) >= 1e-5;
+
+    if (hasExpr || hasGaze) {
+      const workPos = this.workPosScratch ?? new Float32Array(baked.mesh.vertCount * 3);
+      const workNorm = this.workNormScratch ?? new Float32Array(baked.mesh.vertCount * 3);
+      this.workPosScratch = workPos;
+      this.workNormScratch = workNorm;
+      workPos.set(baked.mesh.pos);
+      workNorm.set(baked.mesh.normal);
+
+      const exprChanged = hasExpr
+        ? applyExpressionPreview(workPos, baked.morphs, recipe.face.expression)
+        : false;
+      const gazeChanged = hasGaze
+        ? applyEyeGaze(workPos, baked.mesh, baked.joints, recipe.face.eyePivotOffset, recipe.face.eyeGaze)
+        : false;
+
+      if (exprChanged || gazeChanged) {
+        activeMesh = {
+          ...baked.mesh,
+          pos: workPos,
+          normal: workNorm,
+        };
+        computeVertexNormals(activeMesh);
+      }
+    }
 
     if (recipe.pose.enabled) {
       const posedPos = this.posedPosScratch ?? new Float32Array(baked.mesh.vertCount * 3);
@@ -175,8 +295,8 @@ export class CharacterStack {
 
       if (recipe.pose.skinningMode === 'dqs') {
         skinMeshDqs(
-          baked.mesh.pos,
-          baked.mesh.normal,
+          activeMesh.pos,
+          activeMesh.normal,
           baked.mesh.boneIndices,
           baked.mesh.boneWeights,
           baked.joints,
@@ -186,8 +306,8 @@ export class CharacterStack {
         );
       } else {
         skinMeshLbs(
-          baked.mesh.pos,
-          baked.mesh.normal,
+          activeMesh.pos,
+          activeMesh.normal,
           baked.mesh.boneIndices,
           baked.mesh.boneWeights,
           baked.joints,
@@ -209,6 +329,7 @@ export class CharacterStack {
       table,
       baseIndices,
       recipe.export.flipOutlineV,
+      recipe.materials.faceNormalTransfer,
     );
 
     let positions = attrs.positions;
@@ -264,7 +385,27 @@ export class CharacterStack {
       outlineParams,
       indices,
       evalTimeMs,
+      materialSlots: this.renderMaterialSlots
+        ? new Float32Array(this.renderMaterialSlots)
+        : undefined,
     };
+  }
+
+  private buildSplitMorphs(baked: BakedCharacterRest): GlbMorphTargetInput[] {
+    const table = this.renderTable!;
+    const rvCount = table.renderVertCount;
+    return baked.morphs.map((m) => {
+      const positionDeltas = new Float32Array(rvCount * 3);
+      for (let rv = 0; rv < rvCount; rv++) {
+        const mv = table.renderToMeshVert[rv];
+        const mOff = mv * 3;
+        const rOff = rv * 3;
+        positionDeltas[rOff] = m.deltas[mOff];
+        positionDeltas[rOff + 1] = m.deltas[mOff + 1];
+        positionDeltas[rOff + 2] = m.deltas[mOff + 2];
+      }
+      return { name: m.name, positionDeltas };
+    });
   }
 
   exportGlb(recipe: CharacterRecipe, includeTestAnimation = true): ArrayBuffer {
@@ -280,7 +421,6 @@ export class CharacterStack {
 
     const baked = this.ensureBakedRest(recipe);
     const table = this.renderTable;
-    const rvCount = table.renderVertCount;
 
     // GltfPacker applies recipe.export.flipOutlineV directly, so compute unflipped tangent-space oct normals here.
     const attrs = computeRenderGeometryAttributes(
@@ -288,20 +428,10 @@ export class CharacterStack {
       table,
       this.baseIndices,
       false,
+      recipe.materials.faceNormalTransfer,
     );
 
-    const splitMorphs: GlbMorphTargetInput[] = baked.morphs.map((m) => {
-      const positionDeltas = new Float32Array(rvCount * 3);
-      for (let rv = 0; rv < rvCount; rv++) {
-        const mv = table.renderToMeshVert[rv];
-        const mOff = mv * 3;
-        const rOff = rv * 3;
-        positionDeltas[rOff] = m.deltas[mOff];
-        positionDeltas[rOff + 1] = m.deltas[mOff + 1];
-        positionDeltas[rOff + 2] = m.deltas[mOff + 2];
-      }
-      return { name: m.name, positionDeltas };
-    });
+    const splitMorphs = this.buildSplitMorphs(baked);
 
     const controlRigMeta = recipe.export.embedControlRigMeta
       ? buildControlRigMeta(this.bundle.manifest, baked.joints)
@@ -331,6 +461,72 @@ export class CharacterStack {
       exportSettings: recipe.export,
       controlRigMeta,
       testAnimation,
+    });
+  }
+
+  /**
+   * Exports a VRM 1.0 (`.vrm`) binary. Always forces A->T pose baking per the VRM 1.0 spec
+   * without mutating `recipe.export.bakeTPose`.
+   */
+  exportVrm(recipe: CharacterRecipe, vrmMeta?: VrmMetaInput): ArrayBuffer {
+    if (
+      !this.bundle ||
+      !this.renderTable ||
+      !this.baseIndices ||
+      !this.renderBoneIndices ||
+      !this.renderBoneWeights
+    ) {
+      throw new Error('CharacterStack: no archetype loaded (call loadArchetype first)');
+    }
+
+    const baked = this.ensureBakedRest(recipe, true);
+    const table = this.renderTable;
+
+    const attrs = computeRenderGeometryAttributes(
+      baked.mesh,
+      table,
+      this.baseIndices,
+      false,
+      recipe.materials.faceNormalTransfer,
+    );
+
+    const splitMorphs = this.buildSplitMorphs(baked);
+
+    const controlRigMeta = recipe.export.embedControlRigMeta
+      ? buildControlRigMeta(this.bundle.manifest, baked.joints)
+      : undefined;
+
+    const pivots = computeEyePivots(baked.mesh, baked.joints, recipe.face.eyePivotOffset);
+    const headJoint = baked.joints.find((j) => /^head$/i.test(j.name));
+    const headWorld = headJoint ? headJoint.restWorldPos : [0, 1.52, 0];
+    const eyeLookAtOffset: Vec3Tuple = [
+      0,
+      0.5 * (pivots.leftPivot[1] + pivots.rightPivot[1]) - headWorld[1],
+      0.5 * (pivots.leftPivot[2] + pivots.rightPivot[2]) - headWorld[2],
+    ];
+
+    return packVrm({
+      meshName: `${this.bundle.manifest.id}_Body`,
+      positions: attrs.positions,
+      normals: attrs.normals,
+      tangents: attrs.tangents,
+      uv0: attrs.uv0,
+      outlineOct: attrs.outlineOct,
+      outlineParams: attrs.outlineParams,
+      indices: this.baseIndices,
+      triangleMaterials: this.triangleMaterials ?? undefined,
+      renderBoneIndices: this.renderBoneIndices,
+      renderBoneWeights: this.renderBoneWeights,
+      joints: baked.joints,
+      morphs: splitMorphs,
+      materials: recipe.materials,
+      exportSettings: {
+        ...recipe.export,
+        bakeTPose: true,
+      },
+      controlRigMeta,
+      eyeLookAtOffset,
+      vrmMeta,
     });
   }
 }
