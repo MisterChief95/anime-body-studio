@@ -65,85 +65,90 @@ export function applySculptBrushStroke(
   const dirZ = stroke.direction[2] / dLen;
 
   const neighbors = stroke.mode === 'smooth' ? buildOneRingNeighbors(mesh) : null;
-  const visitedCenter = new Uint8Array(mesh.vertCount);
-  const visitedPartner = new Uint8Array(mesh.vertCount);
 
-  for (let v = 0; v < mesh.vertCount; v++) {
-    if (visitedPartner[v]) continue;
-    const o = v * 3;
-    const px = mesh.pos[o];
-    const py = mesh.pos[o + 1];
-    const pz = mesh.pos[o + 2];
-    const d = Math.hypot(px - stroke.center[0], py - stroke.center[1], pz - stroke.center[2]);
-    const w = smoothFalloff(d, stroke.radius);
-    if (w <= 0) continue;
+  const applyPass = (
+    cx: number,
+    cy: number,
+    cz: number,
+    dxDir: number,
+    dyDir: number,
+    dzDir: number,
+    skipCenterline: boolean,
+  ): void => {
+    for (let v = 0; v < mesh.vertCount; v++) {
+      const mv = mesh.mirrorVert[v];
+      const isCenter = mv === v || (mesh.vertFlags[v] & VertFlag.Centerline) !== 0;
+      if (isCenter && skipCenterline) continue;
 
-    const mv = mesh.mirrorVert[v];
-    const isCenter = mv === v || (mesh.vertFlags[v] & VertFlag.Centerline) !== 0;
-    if (isCenter && visitedCenter[v]) continue;
+      const o = v * 3;
+      const px = mesh.pos[o];
+      const py = mesh.pos[o + 1];
+      const pz = mesh.pos[o + 2];
+      const d = Math.hypot(px - cx, py - cy, pz - cz);
+      const w = smoothFalloff(d, stroke.radius);
+      if (w <= 0) continue;
 
-    let addX = 0;
-    let addY = 0;
-    let addZ = 0;
+      let addX = 0;
+      let addY = 0;
+      let addZ = 0;
 
-    switch (stroke.mode) {
-      case 'inflate': {
-        addX = mesh.normal[o] * w * stroke.strength;
-        addY = mesh.normal[o + 1] * w * stroke.strength;
-        addZ = mesh.normal[o + 2] * w * stroke.strength;
-        break;
-      }
-      case 'grab': {
-        addX = dirX * w * stroke.strength;
-        addY = dirY * w * stroke.strength;
-        addZ = dirZ * w * stroke.strength;
-        break;
-      }
-      case 'smooth': {
-        const ring = neighbors![v];
-        if (ring.length > 0) {
-          let ax = 0;
-          let ay = 0;
-          let az = 0;
-          for (const n of ring) {
-            ax += mesh.pos[n * 3];
-            ay += mesh.pos[n * 3 + 1];
-            az += mesh.pos[n * 3 + 2];
-          }
-          const inv = 1 / ring.length;
-          const pull = Math.min(1, Math.max(0, w * Math.abs(stroke.strength) * 10));
-          addX = (ax * inv - px) * pull;
-          addY = (ay * inv - py) * pull;
-          addZ = (az * inv - pz) * pull;
+      switch (stroke.mode) {
+        case 'inflate': {
+          addX = mesh.normal[o] * w * stroke.strength;
+          addY = mesh.normal[o + 1] * w * stroke.strength;
+          addZ = mesh.normal[o + 2] * w * stroke.strength;
+          break;
         }
-        break;
+        case 'grab': {
+          addX = dxDir * w * stroke.strength;
+          addY = dyDir * w * stroke.strength;
+          addZ = dzDir * w * stroke.strength;
+          break;
+        }
+        case 'smooth': {
+          const ring = neighbors![v];
+          if (ring.length > 0) {
+            let ax = 0;
+            let ay = 0;
+            let az = 0;
+            for (const n of ring) {
+              ax += mesh.pos[n * 3];
+              ay += mesh.pos[n * 3 + 1];
+              az += mesh.pos[n * 3 + 2];
+            }
+            const inv = 1 / ring.length;
+            const pull = Math.min(1, Math.max(0, w * Math.abs(stroke.strength) * 10));
+            addX = (ax * inv - px) * pull;
+            addY = (ay * inv - py) * pull;
+            addZ = (az * inv - pz) * pull;
+          }
+          break;
+        }
+        case 'flatten': {
+          const signedDist =
+            (px - cx) * dxDir +
+            (py - cy) * dyDir +
+            (pz - cz) * dzDir;
+          const factor = -signedDist * Math.min(1, w * Math.abs(stroke.strength) * 12);
+          addX = dxDir * factor;
+          addY = dyDir * factor;
+          addZ = dzDir * factor;
+          break;
+        }
       }
-      case 'flatten': {
-        const signedDist =
-          (px - stroke.center[0]) * dirX +
-          (py - stroke.center[1]) * dirY +
-          (pz - stroke.center[2]) * dirZ;
-        const factor = -signedDist * Math.min(1, w * Math.abs(stroke.strength) * 12);
-        addX = dirX * factor;
-        addY = dirY * factor;
-        addZ = dirZ * factor;
-        break;
+
+      if (isCenter) {
+        addX = 0;
       }
-    }
 
-    if (isCenter) {
-      addX = 0;
-      visitedCenter[v] = 1;
+      const prev = map.get(v) ?? [0, 0, 0];
+      map.set(v, [prev[0] + addX, prev[1] + addY, prev[2] + addZ]);
     }
+  };
 
-    const prev = map.get(v) ?? [0, 0, 0];
-    map.set(v, [prev[0] + addX, prev[1] + addY, prev[2] + addZ]);
-
-    if (stroke.mirrorX && !isCenter && mv >= 0 && mv !== v) {
-      const mPrev = map.get(mv) ?? [0, 0, 0];
-      map.set(mv, [mPrev[0] - addX, mPrev[1] + addY, mPrev[2] + addZ]);
-      visitedPartner[mv] = 1;
-    }
+  applyPass(stroke.center[0], stroke.center[1], stroke.center[2], dirX, dirY, dirZ, false);
+  if (stroke.mirrorX) {
+    applyPass(-stroke.center[0], stroke.center[1], stroke.center[2], -dirX, dirY, dirZ, true);
   }
 
   const out: SparseSculptDelta[] = [];

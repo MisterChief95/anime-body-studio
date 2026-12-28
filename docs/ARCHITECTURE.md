@@ -62,7 +62,6 @@ anime-body-studio/
 │   │   │   └── dualquat.ts        # Quaternion + Dual Quaternion helpers (rigid transforms only)
 │   │   ├── mesh/
 │   │   │   ├── QuadMesh.ts        # Implicit-slot arena all-quad half-edge mesh
-│   │   │   ├── TopologyTags.ts    # Semantic zones, creases, separate topologyHash & tagsHash
 │   │   │   ├── Normals.ts         # Shading normals, face-normal transfer, tangent-space oct outline normals
 │   │   │   ├── Triangulate.ts     # Deterministic mirror-consistent quad triangulation
 │   │   │   ├── RenderVertexTable.ts # Shared renderVert -> { meshVert, heIndex } seam-splitting map

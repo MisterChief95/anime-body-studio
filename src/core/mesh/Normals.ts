@@ -211,6 +211,20 @@ export function computeRenderGeometryAttributes(
         vertHasCrease[v] = 1;
         const vn = heVert[nextHe(h)];
         if (vn < vertCount) vertHasCrease[vn] = 1;
+      } else {
+        const t = heTwin[h];
+        if (t !== -1) {
+          const m1 = mesh.faceMaterial[faceOf(h)];
+          const m2 = mesh.faceMaterial[faceOf(t)];
+          if (
+            m1 !== m2 &&
+            (m1 === MaterialSlot.MouthInterior || m2 === MaterialSlot.MouthInterior)
+          ) {
+            vertHasCrease[v] = 1;
+            const vn = heVert[nextHe(h)];
+            if (vn < vertCount) vertHasCrease[vn] = 1;
+          }
+        }
       }
     }
   }
