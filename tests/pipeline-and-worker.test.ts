@@ -396,13 +396,13 @@ test('SnapshotBufferPool: recycles buffers with zero new allocations across 10 f
 
   for (const s of warmSlots) {
     const accepted = pool.recycle({
-      positions: s.positions.buffer,
-      normals: s.normals.buffer,
-      tangents: s.tangents.buffer,
-      uv0: s.uv0.buffer,
-      outlineOct: s.outlineOct.buffer,
-      outlineParams: s.outlineParams.buffer,
-      indices: s.indices.buffer,
+      positions: s.positions.buffer as ArrayBuffer,
+      normals: s.normals.buffer as ArrayBuffer,
+      tangents: s.tangents.buffer as ArrayBuffer,
+      uv0: s.uv0.buffer as ArrayBuffer,
+      outlineOct: s.outlineOct.buffer as ArrayBuffer,
+      outlineParams: s.outlineParams.buffer as ArrayBuffer,
+      indices: s.indices.buffer as ArrayBuffer,
     });
     assert.equal(accepted, true);
   }
@@ -414,13 +414,13 @@ test('SnapshotBufferPool: recycles buffers with zero new allocations across 10 f
     assert.equal(active.positions.length, rvCount * 3);
     assert.equal(active.indices.length, idxCount);
     const recycled = pool.recycle({
-      positions: active.positions.buffer,
-      normals: active.normals.buffer,
-      tangents: active.tangents.buffer,
-      uv0: active.uv0.buffer,
-      outlineOct: active.outlineOct.buffer,
-      outlineParams: active.outlineParams.buffer,
-      indices: active.indices.buffer,
+      positions: active.positions.buffer as ArrayBuffer,
+      normals: active.normals.buffer as ArrayBuffer,
+      tangents: active.tangents.buffer as ArrayBuffer,
+      uv0: active.uv0.buffer as ArrayBuffer,
+      outlineOct: active.outlineOct.buffer as ArrayBuffer,
+      outlineParams: active.outlineParams.buffer as ArrayBuffer,
+      indices: active.indices.buffer as ArrayBuffer,
     });
     assert.equal(recycled, true);
   }
@@ -450,13 +450,13 @@ test('WorkerRuntime: coalesces 10 rapid update messages into strictly 1 evaluati
     runtime.enqueue({
       type: 'recycle',
       buffers: {
-        positions: s.positions.buffer,
-        normals: s.normals.buffer,
-        tangents: s.tangents.buffer,
-        uv0: s.uv0.buffer,
-        outlineOct: s.outlineOct.buffer,
-        outlineParams: s.outlineParams.buffer,
-        indices: s.indices.buffer,
+        positions: s.positions.buffer as ArrayBuffer,
+        normals: s.normals.buffer as ArrayBuffer,
+        tangents: s.tangents.buffer as ArrayBuffer,
+        uv0: s.uv0.buffer as ArrayBuffer,
+        outlineOct: s.outlineOct.buffer as ArrayBuffer,
+        outlineParams: s.outlineParams.buffer as ArrayBuffer,
+        indices: s.indices.buffer as ArrayBuffer,
       },
     });
   }

@@ -57,6 +57,8 @@ export class WebGPUViewport {
   private resizeObserver: ResizeObserver | null = null;
   private initialized = false;
   private disposed = false;
+  private hasGeometry = false;
+  private outlineEnabled = true;
 
   constructor(options: WebGPUViewportOptions) {
     this.canvas = options.canvas;
@@ -122,10 +124,12 @@ export class WebGPUViewport {
     this.primaryMesh = new Mesh(this.meshBridge.geometry, this.toonMaterial);
     this.primaryMesh.name = 'CharacterToonMesh';
     this.primaryMesh.frustumCulled = false;
+    this.primaryMesh.visible = false;
 
     this.outlineMesh = new Mesh(this.meshBridge.geometry, this.outlineMaterial);
     this.outlineMesh.name = 'CharacterOutlineMesh';
     this.outlineMesh.frustumCulled = false;
+    this.outlineMesh.visible = false;
 
     this.scene.add(this.primaryMesh);
     this.scene.add(this.outlineMesh);
@@ -156,7 +160,11 @@ export class WebGPUViewport {
     if (this.disposed) {
       return null;
     }
-    return this.meshBridge.applySnapshot(snapshot);
+    const recycled = this.meshBridge.applySnapshot(snapshot);
+    this.hasGeometry = snapshot.renderVertCount > 0 && snapshot.indexCount > 0;
+    this.primaryMesh.visible = this.hasGeometry;
+    this.outlineMesh.visible = this.hasGeometry && this.outlineEnabled;
+    return recycled;
   }
 
   setPalette(palette: MaterialPalette): void {
@@ -169,7 +177,8 @@ export class WebGPUViewport {
   }
 
   setOutlineEnabled(on: boolean): void {
-    this.outlineMesh.visible = on;
+    this.outlineEnabled = on;
+    this.outlineMesh.visible = this.hasGeometry && on;
   }
 
   setOutlineThickness(val: number): void {

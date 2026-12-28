@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type {
     CharacterRecipe,
     MaterialPalette,
@@ -353,8 +354,8 @@
 
     const vp = new WebGPUViewport({
       canvas,
-      initialPalette: recipe.materials,
-      initialOutlineThickness: outlineThickness,
+      initialPalette: untrack(() => ({ ...recipe.materials })),
+      initialOutlineThickness: untrack(() => outlineThickness),
     });
     viewport = vp;
 

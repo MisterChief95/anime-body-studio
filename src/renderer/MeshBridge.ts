@@ -58,7 +58,16 @@ export class MeshBridge {
       this.posAttr.array.length !== snapshot.positions.length ||
       this.indexAttr.array.length !== snapshot.indices.length;
 
-    if (needsRebuild) {
+    if (
+      needsRebuild ||
+      this.posAttr === null ||
+      this.normAttr === null ||
+      this.tanAttr === null ||
+      this.uv0Attr === null ||
+      this.uv1Attr === null ||
+      this.uv2Attr === null ||
+      this.indexAttr === null
+    ) {
       this.posAttr = new BufferAttribute(snapshot.positions, 3);
       this.normAttr = new BufferAttribute(snapshot.normals, 3);
       this.tanAttr = new BufferAttribute(snapshot.tangents, 4);

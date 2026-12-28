@@ -448,7 +448,18 @@ assert py_bin == b
 print('PYTHON_PARITY_OK')
 `;
 
-  const stdout = execFileSync('python3', ['-c', pyScript], { encoding: 'utf8' });
+  let stdout = '';
+  let lastErr: unknown;
+  for (const pyBin of ['python', 'python3']) {
+    try {
+      stdout = execFileSync(pyBin, ['-c', pyScript], { encoding: 'utf8' });
+      lastErr = undefined;
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (lastErr !== undefined) throw lastErr;
   assert.equal(stdout.trim(), 'PYTHON_PARITY_OK');
   assert.equal(manifest.topologyHash.length, 16);
   assert.ok(binary.byteLength > 0);
