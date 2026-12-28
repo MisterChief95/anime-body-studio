@@ -248,16 +248,23 @@ def _extract_joints(armature_obj: Optional[Any], mathutils_mod: Any) -> Tuple[Li
     bones = list(armature_obj.data.bones)
     deform_bones = [b for b in bones if b.use_deform] or bones
 
-    # Topological parent-first order
+    # Topological parent-first order (walk past non-deform intermediate bones like ORG_*/MCH_*)
     name_set = {b.name for b in deform_bones}
     ordered_bones: List[Any] = []
     visited = set()
 
+    def find_deform_parent(b: Any) -> Any:
+        p = b.parent
+        while p is not None and p.name not in name_set:
+            p = p.parent
+        return p
+
     def visit(b: Any) -> None:
         if b.name in visited:
             return
-        if b.parent and b.parent.name in name_set:
-            visit(b.parent)
+        dp = find_deform_parent(b)
+        if dp is not None:
+            visit(dp)
         visited.add(b.name)
         ordered_bones.append(b)
 
@@ -270,7 +277,8 @@ def _extract_joints(armature_obj: Optional[Any], mathutils_mod: Any) -> Tuple[Li
 
     arm_world = armature_obj.matrix_world
     for b in ordered_bones:
-        parent_idx = name_to_idx[b.parent.name] if (b.parent and b.parent.name in name_to_idx) else -1
+        dp = find_deform_parent(b)
+        parent_idx = name_to_idx[dp.name] if dp is not None else -1
         bl_world = arm_world @ b.matrix_local
         gl_world_raw = conv @ bl_world @ conv_inv
 
@@ -301,9 +309,18 @@ def _extract_joints(armature_obj: Optional[Any], mathutils_mod: Any) -> Tuple[Li
         if "aToTRot" in b:
             raw_rot = b["aToTRot"]
             if len(raw_rot) == 4:
-                # Expect Blender quaternion [w, x, y, z] -> basis-convert Z-up to glTF Y-up [x, z, -y, w]
+                # Expect Blender quaternion [w, x, y, z] -> basis-convert Z-up to glTF Y-up [x, z, -y, w] and normalize
                 bw, bx, by, bz = (float(raw_rot[0]), float(raw_rot[1]), float(raw_rot[2]), float(raw_rot[3]))
-                entry["aToTRot"] = [_norm_f32(bx), _norm_f32(bz), _norm_f32(-by), _norm_f32(bw)]
+                gx, gy, gz, gw = bx, bz, -by, bw
+                q_len = math.sqrt(gx * gx + gy * gy + gz * gz + gw * gw)
+                if q_len > 1e-8:
+                    gx /= q_len
+                    gy /= q_len
+                    gz /= q_len
+                    gw /= q_len
+                else:
+                    gx, gy, gz, gw = 0.0, 0.0, 0.0, 1.0
+                entry["aToTRot"] = [_norm_f32(gx), _norm_f32(gy), _norm_f32(gz), _norm_f32(gw)]
         joints.append(entry)
 
     return joints, name_to_idx
@@ -480,13 +497,16 @@ def export_active_mesh(
                 bone_indices.extend(idxs)
                 bone_weights.extend(ws)
 
-    # Shape keys -> morph targets (excluding Basis)
+    # Shape keys -> morph targets (excluding reference_key / Basis regardless of order)
     morphs: List[Tuple[str, List[float]]] = []
     if mesh.shape_keys and len(mesh.shape_keys.key_blocks) > 1:
         rot_only = obj_mat.to_3x3()
-        for kb in mesh.shape_keys.key_blocks[1:]:
-            # A key's offset is measured from the key it is relative to, not always Basis.
-            base = kb.relative_key
+        ref_key = mesh.shape_keys.reference_key
+        for kb in mesh.shape_keys.key_blocks:
+            if kb == ref_key:
+                continue
+            # A key's offset is measured from the key it is relative to, falling back to reference_key.
+            base = kb.relative_key or ref_key
             deltas: List[float] = []
             for vi in range(vert_count):
                 d_bl = rot_only @ (kb.data[vi].co - base.data[vi].co)
