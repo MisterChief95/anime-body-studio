@@ -124,8 +124,8 @@ export class MeshBridge {
       this.matSlotAttr.array = matSlots;
       this.matSlotAttr.needsUpdate = true;
 
+      // Keep index buffer reference updated for recycling without forcing redundant GPU/wireframe rebuilds
       this.indexAttr.array = snapshot.indices;
-      this.indexAttr.needsUpdate = true;
     }
 
     this.geometry.computeBoundingBox();

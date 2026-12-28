@@ -113,6 +113,11 @@ export class DragSessionGuard {
   }
 
   isDragging(): boolean {
+    if (this.active && !this.history.isDragging()) {
+      this.active = false;
+      this.activeLabel = null;
+      this.hasMoved = false;
+    }
     return this.active;
   }
 

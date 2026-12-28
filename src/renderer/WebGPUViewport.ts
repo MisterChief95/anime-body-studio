@@ -1,8 +1,6 @@
 import {
   Color,
-  DirectionalLight,
   GridHelper,
-  HemisphereLight,
   Mesh,
   NoToneMapping,
   PerspectiveCamera,
@@ -50,15 +48,13 @@ export class WebGPUViewport {
   private readonly primaryMesh: Mesh;
   private readonly outlineMesh: Mesh;
   private readonly gridHelper: GridHelper;
-  private readonly keyLight: DirectionalLight;
-  private readonly fillLight: DirectionalLight;
-  private readonly hemiLight: HemisphereLight;
 
   private resizeObserver: ResizeObserver | null = null;
   private initialized = false;
   private disposed = false;
   private hasGeometry = false;
   private outlineEnabled = true;
+  private dirty = true;
 
   constructor(options: WebGPUViewportOptions) {
     this.canvas = options.canvas;
@@ -97,19 +93,10 @@ export class WebGPUViewport {
     this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 0.4;
     this.controls.maxDistance = 8.0;
+    this.controls.addEventListener('change', () => {
+      this.dirty = true;
+    });
     this.controls.update();
-
-    // Studio key/fill lights + subtle hemisphere fill
-    this.keyLight = new DirectionalLight(0xfff5ed, 1.4);
-    this.keyLight.position.set(2.2, 3.6, 2.6);
-    this.scene.add(this.keyLight);
-
-    this.fillLight = new DirectionalLight(0x9fb8e8, 0.55);
-    this.fillLight.position.set(-2.4, 1.6, -1.5);
-    this.scene.add(this.fillLight);
-
-    this.hemiLight = new HemisphereLight(0xdce6ff, 0x262936, 0.6);
-    this.scene.add(this.hemiLight);
 
     // Subtle ground reference grid
     this.gridHelper = new GridHelper(4, 16, 0x3b4254, 0x232836);
@@ -142,15 +129,20 @@ export class WebGPUViewport {
     if (!this.initialized) {
       await this.renderer.init();
       if (this.disposed) {
+        this.renderer.dispose();
         return this.getBackendName();
       }
       this.initialized = true;
       this.attachResizeObserver();
       this.syncSize();
+      this.dirty = true;
       this.renderer.setAnimationLoop(() => {
         if (this.disposed) return;
-        this.controls.update();
-        this.renderer.render(this.scene, this.camera);
+        const moved = this.controls.update();
+        if (moved || this.dirty) {
+          this.dirty = false;
+          this.renderer.render(this.scene, this.camera);
+        }
       });
     }
     return this.getBackendName();
@@ -166,34 +158,41 @@ export class WebGPUViewport {
     this.hasGeometry = snapshot.renderVertCount > 0 && snapshot.indexCount > 0;
     this.primaryMesh.visible = this.hasGeometry;
     this.outlineMesh.visible = this.hasGeometry && this.outlineEnabled;
+    this.dirty = true;
     return recycled;
   }
 
   setPalette(palette: MaterialPalette): void {
     this.toonMaterial.setPalette(palette);
     this.outlineMaterial.setPalette(palette);
+    this.dirty = true;
   }
 
   setClothingColors(topHex: string, bottomHex: string): void {
     this.toonMaterial.setClothingColors(topHex, bottomHex);
+    this.dirty = true;
   }
 
   setShadingMode(mode: ShadingMode): void {
     this.toonMaterial.setShadingMode(mode);
+    this.dirty = true;
   }
 
   setOutlineEnabled(on: boolean): void {
     this.outlineEnabled = on;
     this.outlineMesh.visible = this.hasGeometry && on;
+    this.dirty = true;
   }
 
   setOutlineThickness(val: number): void {
     this.outlineMaterial.setOutlineThickness(val);
+    this.dirty = true;
   }
 
   setFlipOutlineV(flip: boolean): void {
     this.toonMaterial.setFlipOutlineV(flip);
     this.outlineMaterial.setFlipOutlineV(flip);
+    this.dirty = true;
   }
 
   resetCamera(): void {
@@ -208,6 +207,7 @@ export class WebGPUViewport {
       DEFAULT_CAMERA_TARGET[2],
     );
     this.controls.update();
+    this.dirty = true;
   }
 
   getBackendName(): ViewportBackend {
@@ -243,7 +243,9 @@ export class WebGPUViewport {
       this.gridHelper.material.dispose();
     }
 
-    this.renderer.dispose();
+    if (this.initialized) {
+      this.renderer.dispose();
+    }
   }
 
   private attachResizeObserver(): void {
@@ -264,5 +266,6 @@ export class WebGPUViewport {
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
+    this.dirty = true;
   }
 }
