@@ -24,6 +24,7 @@ import {
   pow,
   sign,
   smoothstep,
+  sqrt,
   uniform,
   uv,
   vec3,
@@ -94,6 +95,9 @@ export function createAnimeToonMaterial(palette: MaterialPalette): AnimeToonMate
   const uSkinShadow = uniform(new Color(palette.skinShadow));
   const uEyeColor = uniform(new Color(palette.eyeColor));
   const uHairColor = uniform(new Color(palette.hairColor));
+  const uBrowColor = uniform(new Color(palette.browColor));
+  const uLipColor = uniform(new Color(palette.lipColor));
+  const uLashColor = uniform(new Color(palette.outlineColor));
   const uClothingTopColor = uniform(new Color('#F2F4F8'));
   const uClothingBottomColor = uniform(new Color('#2F3B5C'));
   const uRimColor = uniform(new Color(palette.rimColor));
@@ -109,48 +113,87 @@ export function createAnimeToonMaterial(palette: MaterialPalette): AnimeToonMate
     const L = normalize(uLightDir);
     const ndotl = dot(N, L);
 
-    // Per-vertex material slot selection (0=Face, 1=Eyes, 2=Body, 3=Hair, 4=Clothing, 5=ClothingSecondary)
+    // Per-vertex material slot selection:
+    // 0=Face, 1=Eyes, 2=Body, 3=Hair, 4=Clothing, 5=ClothingSecondary,
+    // 6=EyeSclera, 7=EyeHighlight, 8=Lash, 9=Brow, 10=Lip, 11=MouthInterior
     const slot = attribute('matSlot', 'float');
     const isEye = clamp(float(1.0).sub(abs(slot.sub(1.0))), 0.0, 1.0);
     const isHair = clamp(float(1.0).sub(abs(slot.sub(3.0))), 0.0, 1.0);
     const isClothTop = clamp(float(1.0).sub(abs(slot.sub(4.0))), 0.0, 1.0);
     const isClothBottom = clamp(float(1.0).sub(abs(slot.sub(5.0))), 0.0, 1.0);
+    const isSclera = clamp(float(1.0).sub(abs(slot.sub(6.0))), 0.0, 1.0);
+    const isHighlight = clamp(float(1.0).sub(abs(slot.sub(7.0))), 0.0, 1.0);
+    const isLash = clamp(float(1.0).sub(abs(slot.sub(8.0))), 0.0, 1.0);
+    const isBrow = clamp(float(1.0).sub(abs(slot.sub(9.0))), 0.0, 1.0);
+    const isLip = clamp(float(1.0).sub(abs(slot.sub(10.0))), 0.0, 1.0);
+    const isMouthInt = clamp(float(1.0).sub(abs(slot.sub(11.0))), 0.0, 1.0);
 
-    const baseCol = mix(
-      mix(
-        mix(mix(uSkinBase, uEyeColor, isEye), uHairColor, isHair),
-        uClothingTopColor,
-        isClothTop,
-      ),
-      uClothingBottomColor,
-      isClothBottom,
-    );
-    const shadowCol = mix(
-      mix(
-        mix(mix(uSkinShadow, uEyeColor.mul(0.72), isEye), uHairColor.mul(0.7), isHair),
-        uClothingTopColor.mul(0.78),
-        isClothTop,
-      ),
-      uClothingBottomColor.mul(0.75),
-      isClothBottom,
-    );
+    // Endfield-style layered anime iris (radial limbal ring + upper shadow + lower bounce + pupil)
+    const eyeUv = uv(0);
+    const eyeDx = eyeUv.x.sub(0.5).mul(2.0);
+    const eyeDy = eyeUv.y.sub(0.5).mul(2.0);
+    const eyeR = sqrt(eyeDx.mul(eyeDx).add(eyeDy.mul(eyeDy)));
+    const pupilDx = eyeDx.mul(1.18);
+    const pupilDy = eyeDy.mul(0.92);
+    const rPupil = sqrt(pupilDx.mul(pupilDx).add(pupilDy.mul(pupilDy)));
+
+    const limbalRing = smoothstep(0.76, 0.92, eyeR);
+    const upperLidShade = smoothstep(0.50, 0.82, eyeUv.y);
+    const lowerGlow = smoothstep(0.50, 0.18, eyeUv.y);
+    const pupilMask = float(1.0).sub(smoothstep(0.28, 0.36, rPupil));
+
+    const irisLit = mix(uEyeColor, uEyeColor.mul(1.38).add(vec3(0.08, 0.10, 0.14)), lowerGlow.mul(0.65));
+    const irisUpper = mix(irisLit, uEyeColor.mul(0.32), upperLidShade.mul(0.78));
+    const irisRim = mix(irisUpper, uEyeColor.mul(0.16), limbalRing);
+    const irisFinal = mix(irisRim, vec3(0.05, 0.04, 0.08), pupilMask);
+
+    const scleraCol = vec3(0.96, 0.97, 0.99);
+    const highlightCol = vec3(1.0, 1.0, 1.0);
+    const mouthIntCol = vec3(0.35, 0.14, 0.20);
+
+    let baseCol = mix(uSkinBase, irisFinal, isEye);
+    baseCol = mix(baseCol, uHairColor, isHair);
+    baseCol = mix(baseCol, uClothingTopColor, isClothTop);
+    baseCol = mix(baseCol, uClothingBottomColor, isClothBottom);
+    baseCol = mix(baseCol, scleraCol, isSclera);
+    baseCol = mix(baseCol, highlightCol, isHighlight);
+    baseCol = mix(baseCol, uLashColor, isLash);
+    baseCol = mix(baseCol, uBrowColor, isBrow);
+    baseCol = mix(baseCol, uLipColor, isLip);
+    baseCol = mix(baseCol, mouthIntCol, isMouthInt);
+
+    let shadowCol = mix(uSkinShadow, irisFinal.mul(0.88), isEye);
+    shadowCol = mix(shadowCol, uHairColor.mul(0.7), isHair);
+    shadowCol = mix(shadowCol, uClothingTopColor.mul(0.78), isClothTop);
+    shadowCol = mix(shadowCol, uClothingBottomColor.mul(0.75), isClothBottom);
+    shadowCol = mix(shadowCol, scleraCol.mul(0.86), isSclera);
+    shadowCol = mix(shadowCol, highlightCol, isHighlight);
+    shadowCol = mix(shadowCol, uLashColor.mul(0.82), isLash);
+    shadowCol = mix(shadowCol, uBrowColor.mul(0.80), isBrow);
+    shadowCol = mix(shadowCol, uLipColor.mul(0.76), isLip);
+    shadowCol = mix(shadowCol, mouthIntCol.mul(0.65), isMouthInt);
 
     // Parameterized anime cel shadow terminator (driven by shadeShift & shadeToony)
     const halfWidth = mix(float(0.28), float(0.015), clamp(uShadeToony, 0.0, 1.0));
     const litMask = smoothstep(uShadeShift.sub(halfWidth), uShadeShift.add(halfWidth), ndotl);
-    const celBase = mix(shadowCol, baseCol, litMask);
+    const celBase = mix(mix(shadowCol, baseCol, litMask), highlightCol, isHighlight);
 
-    // Fresnel rim highlight (suppressed on eyes; replaced with crisp glint)
+    // Fresnel rim highlight (suppressed on eyes, sclera, highlight, mouth interior)
+    const suppressRim = clamp(
+      isEye.add(isSclera).add(isHighlight).add(isMouthInt),
+      0.0,
+      1.0,
+    );
     const V = normalize(cameraPosition.sub(positionWorld));
     const ndotv = clamp(dot(N, V), 0.0, 1.0);
     const fresnel = pow(float(1.0).sub(ndotv), 4.0);
     const rimMask = smoothstep(0.45, 0.82, fresnel)
       .mul(smoothstep(-0.15, 0.35, ndotl))
       .mul(uRimIntensity)
-      .mul(float(1.0).sub(isEye));
-    const eyeSpec = smoothstep(0.92, 0.97, clamp(dot(N, normalize(L.add(V))), 0.0, 1.0))
+      .mul(float(1.0).sub(suppressRim));
+    const eyeSpec = smoothstep(0.94, 0.98, clamp(dot(N, normalize(L.add(V))), 0.0, 1.0))
       .mul(isEye)
-      .mul(0.85);
+      .mul(0.45);
     const hairUvY = uv(0).y;
     const hairBand = smoothstep(0.18, 0.34, hairUvY).mul(float(1.0).sub(smoothstep(0.38, 0.56, hairUvY)));
     const hairSpec = smoothstep(0.55, 0.82, clamp(dot(N, normalize(L.add(V))), 0.0, 1.0))
@@ -201,6 +244,9 @@ export function createAnimeToonMaterial(palette: MaterialPalette): AnimeToonMate
     uSkinShadow.value.set(next.skinShadow);
     uEyeColor.value.set(next.eyeColor);
     uHairColor.value.set(next.hairColor);
+    uBrowColor.value.set(next.browColor);
+    uLipColor.value.set(next.lipColor);
+    uLashColor.value.set(next.outlineColor);
     uRimColor.value.set(next.rimColor);
     uShadeShift.value = next.shadeShift;
     uShadeToony.value = next.shadeToony;

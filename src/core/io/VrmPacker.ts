@@ -247,6 +247,12 @@ function buildMaterialGroups(
     { slot: MaterialSlot.Hair, name: 'AnimeHair', baseHex: palette.hairColor, shade: darkenHexColor(palette.hairColor, 0.7) },
     { slot: MaterialSlot.Clothing, name: 'AnimeClothing', baseHex: topHex, shade: darkenHexColor(topHex, 0.78) },
     { slot: MaterialSlot.ClothingSecondary, name: 'AnimeClothingBottom', baseHex: bottomHex, shade: darkenHexColor(bottomHex, 0.75) },
+    { slot: MaterialSlot.EyeSclera, name: 'AnimeEyeSclera', baseHex: '#F7F8FC', shade: darkenHexColor('#F7F8FC', 0.85), isEye: true },
+    { slot: MaterialSlot.EyeHighlight, name: 'AnimeEyeHighlight', baseHex: '#FFFFFF', shade: [1, 1, 1], isEye: true },
+    { slot: MaterialSlot.Lash, name: 'AnimeLash', baseHex: palette.outlineColor, shade: darkenHexColor(palette.outlineColor, 0.7), isEye: true },
+    { slot: MaterialSlot.Brow, name: 'AnimeBrow', baseHex: palette.browColor, shade: darkenHexColor(palette.browColor, 0.75), isEye: true },
+    { slot: MaterialSlot.Lip, name: 'AnimeLip', baseHex: palette.lipColor, shade: darkenHexColor(palette.lipColor, 0.78), isEye: false },
+    { slot: MaterialSlot.MouthInterior, name: 'AnimeMouthInterior', baseHex: '#5A2835', shade: darkenHexColor('#5A2835', 0.55), isEye: true },
   ];
 
   const triCount = Math.floor(indices.length / 3);

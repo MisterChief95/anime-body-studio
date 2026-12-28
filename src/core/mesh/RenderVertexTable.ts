@@ -1,12 +1,13 @@
 import type { QuadMesh, RenderVertexTable } from '../types.ts';
-import { nextHe } from './QuadMesh.ts';
+import { faceOf, nextHe } from './QuadMesh.ts';
 
 export const UV_SEAM_TOLERANCE = Math.fround(1e-5);
 export const HARD_CREASE_THRESHOLD = Math.fround(0.5);
 
 /**
  * Splits QuadMesh corners into flat GPU/glTF render vertices wherever
- * incident corners differ in UV coordinates (> 1e-5) or cross a hard crease (> 0.5).
+ * incident corners differ in UV coordinates (> 1e-5), cross a hard crease (> 0.5),
+ * or belong to different material slots.
  * Produces one deterministic RenderVertexTable shared across viewport, morphs, and exporters.
  */
 export function buildRenderVertexTable(mesh: QuadMesh): RenderVertexTable {
@@ -66,9 +67,12 @@ export function buildRenderVertexTable(mesh: QuadMesh): RenderVertexTable {
       const rb = find(b);
       if (ra === rb) return;
 
-      // Guard against transitive UV drift by comparing group representative UVs
+      // Guard against transitive UV drift and material-slot merging
       const ha = minHe[ra];
       const hb = minHe[rb];
+      if (mesh.faceMaterial[faceOf(ha)] !== mesh.faceMaterial[faceOf(hb)]) {
+        return;
+      }
       const du = Math.abs(mesh.heUv[ha * 2] - mesh.heUv[hb * 2]);
       const dv = Math.abs(mesh.heUv[ha * 2 + 1] - mesh.heUv[hb * 2 + 1]);
       if (du > UV_SEAM_TOLERANCE || dv > UV_SEAM_TOLERANCE) {
@@ -89,7 +93,7 @@ export function buildRenderVertexTable(mesh: QuadMesh): RenderVertexTable {
       const t = mesh.heTwin[h1];
       if (t === -1) continue;
 
-      // Do not merge across hard creases
+      // Do not merge across hard creases or material boundaries
       if (
         mesh.heCrease[h1] > HARD_CREASE_THRESHOLD ||
         mesh.heCrease[t] > HARD_CREASE_THRESHOLD
@@ -98,6 +102,9 @@ export function buildRenderVertexTable(mesh: QuadMesh): RenderVertexTable {
       }
 
       const h2 = nextHe(t);
+      if (mesh.faceMaterial[faceOf(h1)] !== mesh.faceMaterial[faceOf(h2)]) {
+        continue;
+      }
       const j = localIndex.get(h2);
       if (j === undefined) continue;
 

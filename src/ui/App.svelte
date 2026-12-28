@@ -51,7 +51,11 @@
     type ViewportBackend,
   } from '../renderer/WebGPUViewport.ts';
   import type { ShadingMode } from '../renderer/shaders/AnimeToonTSL.ts';
-  import { WorkerClient } from './WorkerClient.ts';
+  import {
+    BUILTIN_ARCHETYPES,
+    WorkerClient,
+    type BuiltinArchetypeId,
+  } from './WorkerClient.ts';
 
   type ProportionKey = keyof ProportionParams;
   type AnatomyKey = keyof AnatomyParams;
@@ -150,11 +154,11 @@
   ];
 
   const INITIAL_ARCHETYPE_META = {
-    id: 'placeholder_v1',
+    id: 'anime_base_v1',
     version: '1.0.0',
     topologyHash: 'pending',
     tagsHash: 'pending',
-    eyePivotOffset: [0, 0, -0.014] as [number, number, number],
+    eyePivotOffset: [0, 0, -0.022] as [number, number, number],
   };
 
   let history = new RecipeHistory(createDefaultRecipe(INITIAL_ARCHETYPE_META));
@@ -166,6 +170,7 @@
   let archFileInput = $state<HTMLInputElement | null>(null);
 
   let recipe = $state<CharacterRecipe>(history.getCurrent());
+  let selectedBuiltinArchetype = $state<BuiltinArchetypeId>('anime_base_v1');
   let historyTick = $state(0);
 
   let backendName = $state<ViewportBackend>('WebGL2');
@@ -180,7 +185,7 @@
 
   let shadingMode = $state<ShadingMode>('toon');
   let outlineEnabled = $state(true);
-  let outlineThickness = $state(0.005);
+  let outlineThickness = $state(0.0035);
   let shaderFlipOutlineV = $state(false);
   let posePlaying = $state(false);
 
@@ -659,6 +664,33 @@
     }
   }
 
+  async function handleBuiltinArchetypeChange(id: BuiltinArchetypeId): Promise<void> {
+    if (!workerClient) return;
+    selectedBuiltinArchetype = id;
+    try {
+      statusMessage = `Loading base mesh ${id}...`;
+      errorMessage = null;
+      const loaded = await workerClient.loadBuiltinArchetype(id);
+      baseArchetypeMeta = {
+        id: loaded.manifest.id,
+        version: loaded.manifest.version,
+        topologyHash: loaded.manifest.topologyHash,
+        tagsHash: loaded.manifest.tagsHash,
+        eyePivotOffset: [...loaded.manifest.eyePivotOffset],
+      };
+      history = new RecipeHistory(loaded.recipe);
+      dragGuard = new DragSessionGuard(history);
+      historyTick++;
+      recipe = history.getCurrent();
+      posePlaying = false;
+      viewport?.setPalette(recipe.materials);
+      viewport?.setClothingColors(recipe.clothing.topColor, recipe.clothing.bottomColor);
+      statusMessage = `Loaded ${loaded.manifest.id}@${loaded.manifest.version} (${loaded.manifest.faceCount} quads)`;
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
+  }
+
   async function handleArchFileSelected(event: Event): Promise<void> {
     const input = event.currentTarget as HTMLInputElement;
     const files = input.files;
@@ -870,6 +902,17 @@
       <button class="btn" onclick={() => recipeFileInput?.click()}>
         Load Recipe
       </button>
+      <select
+        class="btn arch-select"
+        aria-label="Base Mesh Archetype"
+        title="Switch built-in base mesh archetype"
+        value={selectedBuiltinArchetype}
+        onchange={(e) => handleBuiltinArchetypeChange((e.currentTarget as HTMLSelectElement).value as BuiltinArchetypeId)}
+      >
+        {#each BUILTIN_ARCHETYPES as arch (arch.id)}
+          <option value={arch.id}>{arch.label}</option>
+        {/each}
+      </select>
       <button class="btn" onclick={() => archFileInput?.click()}>
         Load .arch
       </button>

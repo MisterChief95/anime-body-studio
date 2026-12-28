@@ -45,6 +45,12 @@ export const MaterialSlot = {
   Hair: 3,
   Clothing: 4,
   ClothingSecondary: 5,
+  EyeSclera: 6,
+  EyeHighlight: 7,
+  Lash: 8,
+  Brow: 9,
+  Lip: 10,
+  MouthInterior: 11,
 } as const;
 export type MaterialSlot = (typeof MaterialSlot)[keyof typeof MaterialSlot];
 

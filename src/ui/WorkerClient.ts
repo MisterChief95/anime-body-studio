@@ -34,18 +34,47 @@ interface PendingTextExport {
   reject: (err: Error) => void;
 }
 
-const DEFAULT_MANIFEST_URL = new URL(
-  '../../assets/archetypes/placeholder_v1/1.0.0/archetype.arch.json',
-  import.meta.url,
-).href;
+export type BuiltinArchetypeId = 'anime_base_v1' | 'placeholder_v1';
 
-const DEFAULT_BINARY_URL = new URL(
-  '../../assets/archetypes/placeholder_v1/1.0.0/archetype.arch.bin',
-  import.meta.url,
-).href;
+export interface BuiltinArchetypeEntry {
+  id: BuiltinArchetypeId;
+  label: string;
+  manifestUrl: string;
+  binaryUrl: string;
+  fallbackManifestUrl: string;
+  fallbackBinaryUrl: string;
+}
 
-const FALLBACK_MANIFEST_URL = '/assets/archetypes/placeholder_v1/1.0.0/archetype.arch.json';
-const FALLBACK_BINARY_URL = '/assets/archetypes/placeholder_v1/1.0.0/archetype.arch.bin';
+export const BUILTIN_ARCHETYPES: readonly BuiltinArchetypeEntry[] = [
+  {
+    id: 'anime_base_v1',
+    label: 'Anime Base v1 (10k quads)',
+    manifestUrl: new URL(
+      '../../assets/archetypes/anime_base_v1/1.0.0/archetype.arch.json',
+      import.meta.url,
+    ).href,
+    binaryUrl: new URL(
+      '../../assets/archetypes/anime_base_v1/1.0.0/archetype.arch.bin',
+      import.meta.url,
+    ).href,
+    fallbackManifestUrl: '/assets/archetypes/anime_base_v1/1.0.0/archetype.arch.json',
+    fallbackBinaryUrl: '/assets/archetypes/anime_base_v1/1.0.0/archetype.arch.bin',
+  },
+  {
+    id: 'placeholder_v1',
+    label: 'Placeholder v1 (388 quads)',
+    manifestUrl: new URL(
+      '../../assets/archetypes/placeholder_v1/1.0.0/archetype.arch.json',
+      import.meta.url,
+    ).href,
+    binaryUrl: new URL(
+      '../../assets/archetypes/placeholder_v1/1.0.0/archetype.arch.bin',
+      import.meta.url,
+    ).href,
+    fallbackManifestUrl: '/assets/archetypes/placeholder_v1/1.0.0/archetype.arch.json',
+    fallbackBinaryUrl: '/assets/archetypes/placeholder_v1/1.0.0/archetype.arch.bin',
+  },
+];
 
 async function fetchWithFallback(primaryUrl: string, fallbackUrl: string): Promise<Response> {
   try {
@@ -93,12 +122,14 @@ export class WorkerClient {
     };
   }
 
-  async loadDefaultArchetype(
+  async loadBuiltinArchetype(
+    id: BuiltinArchetypeId,
     recipeOverride?: CharacterRecipe,
   ): Promise<LoadedArchetypeResult> {
+    const entry = BUILTIN_ARCHETYPES.find((e) => e.id === id) ?? BUILTIN_ARCHETYPES[0]!;
     const [manifestRes, binaryRes] = await Promise.all([
-      fetchWithFallback(DEFAULT_MANIFEST_URL, FALLBACK_MANIFEST_URL),
-      fetchWithFallback(DEFAULT_BINARY_URL, FALLBACK_BINARY_URL),
+      fetchWithFallback(entry.manifestUrl, entry.fallbackManifestUrl),
+      fetchWithFallback(entry.binaryUrl, entry.fallbackBinaryUrl),
     ]);
 
     const manifest = (await manifestRes.json()) as ArchetypeManifest;
@@ -115,6 +146,12 @@ export class WorkerClient {
 
     this.init(manifest, binary, recipe);
     return { manifest, recipe };
+  }
+
+  async loadDefaultArchetype(
+    recipeOverride?: CharacterRecipe,
+  ): Promise<LoadedArchetypeResult> {
+    return this.loadBuiltinArchetype('anime_base_v1', recipeOverride);
   }
 
   async loadArchetypeFromFiles(
