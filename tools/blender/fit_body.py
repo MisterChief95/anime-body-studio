@@ -250,8 +250,8 @@ def rebuild_neck(source, fitted, edges, degree, rounds=400):
         disp[free] = smooth(disp, edges, degree, 1, 1.0)[free]
     out = source + disp
     # The sheet's nape sits a little further back than the blend gives.
-    back = ramp(-0.01, 0.04, y) * (1 - ramp(0.05, 0.08, x))
-    out[:, 1] += 0.015 * ramp(1.22, 1.29, out[:, 2]) * (1 - ramp(1.355, 1.41, out[:, 2])) * back
+    back = ramp(-0.01, 0.04, y) * (1 - ramp(0.035, 0.065, x))
+    out[:, 1] += 0.015 * ramp(1.25, 1.31, out[:, 2]) * (1 - ramp(1.355, 1.41, out[:, 2])) * back
     return out
 
 
