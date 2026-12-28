@@ -656,13 +656,7 @@ export function buildGlbDocument(input: GlbExportInput): BuiltGlbDocument {
     attributes.COLOR_0 = addFloatAccessor(color0, 'VEC4', 4, GLTF_TARGET.ARRAY_BUFFER, true);
   }
 
-  // 3. Triangle Indices (use UNSIGNED_SHORT when maxIndex < 65535 per glTF 2.0 spec)
-  const indicesAccessor =
-    maxVertexIndex < 65535
-      ? addUint16Accessor(input.indices, 'SCALAR', 1, GLTF_TARGET.ELEMENT_ARRAY_BUFFER)
-      : addUint32Accessor(input.indices, 'SCALAR', 1, GLTF_TARGET.ELEMENT_ARRAY_BUFFER);
-
-  // 4. Optional Morph Targets
+  // 3. Optional Morph Targets
   const targets: Record<string, number>[] = [];
   const morphNames: string[] = [];
   if (input.morphs && input.morphs.length > 0) {
@@ -859,6 +853,12 @@ export function buildGlbDocument(input: GlbExportInput): BuiltGlbDocument {
   }
 
   if (primitives.length === 0) {
+    // Fallback single-primitive triangle indices (only written when primitiveGroups is unused)
+    const indicesAccessor =
+      maxVertexIndex < 65535
+        ? addUint16Accessor(input.indices, 'SCALAR', 1, GLTF_TARGET.ELEMENT_ARRAY_BUFFER)
+        : addUint32Accessor(input.indices, 'SCALAR', 1, GLTF_TARGET.ELEMENT_ARRAY_BUFFER);
+
     const primitive: Record<string, unknown> = {
       attributes,
       indices: indicesAccessor,

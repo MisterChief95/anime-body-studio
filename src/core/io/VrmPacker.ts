@@ -58,7 +58,14 @@ export const VRM_PRESET_EXPRESSIONS = [
   'blink',
   'blinkLeft',
   'blinkRight',
+  'lookUp',
+  'lookDown',
+  'lookLeft',
+  'lookRight',
+  'neutral',
 ] as const;
+
+const BLINK_OVERRIDE_PRESETS = new Set<string>(['happy', 'relaxed', 'angry', 'sad']);
 
 export interface VrmMetaInput {
   name?: string;
@@ -148,6 +155,37 @@ const HUMANOID_MATCHERS: readonly BoneMatcher[] = [
   { vrmName: 'rightToes', pattern: /^(toe_?r|toes_?r|right_?toes?)$/i },
   { vrmName: 'leftEye', pattern: /^(eye_?l|left_?eye)$/i },
   { vrmName: 'rightEye', pattern: /^(eye_?r|right_?eye)$/i },
+  // Optional VRM 1.0 finger humanoid bones (30 bones)
+  { vrmName: 'leftThumbMetacarpal', pattern: /^(thumb_?0?1_?l|left_?thumb_?metacarpal|thumb_?metacarpal_?l)$/i },
+  { vrmName: 'leftThumbProximal', pattern: /^(thumb_?0?2_?l|left_?thumb_?proximal|thumb_?proximal_?l)$/i },
+  { vrmName: 'leftThumbDistal', pattern: /^(thumb_?0?3_?l|left_?thumb_?distal|thumb_?distal_?l)$/i },
+  { vrmName: 'leftIndexProximal', pattern: /^(index_?0?1_?l|left_?index_?proximal|index_?proximal_?l)$/i },
+  { vrmName: 'leftIndexIntermediate', pattern: /^(index_?0?2_?l|left_?index_?intermediate|index_?intermediate_?l)$/i },
+  { vrmName: 'leftIndexDistal', pattern: /^(index_?0?3_?l|left_?index_?distal|index_?distal_?l)$/i },
+  { vrmName: 'leftMiddleProximal', pattern: /^(middle_?0?1_?l|left_?middle_?proximal|middle_?proximal_?l)$/i },
+  { vrmName: 'leftMiddleIntermediate', pattern: /^(middle_?0?2_?l|left_?middle_?intermediate|middle_?intermediate_?l)$/i },
+  { vrmName: 'leftMiddleDistal', pattern: /^(middle_?0?3_?l|left_?middle_?distal|middle_?distal_?l)$/i },
+  { vrmName: 'leftRingProximal', pattern: /^(ring_?0?1_?l|left_?ring_?proximal|ring_?proximal_?l)$/i },
+  { vrmName: 'leftRingIntermediate', pattern: /^(ring_?0?2_?l|left_?ring_?intermediate|ring_?intermediate_?l)$/i },
+  { vrmName: 'leftRingDistal', pattern: /^(ring_?0?3_?l|left_?ring_?distal|ring_?distal_?l)$/i },
+  { vrmName: 'leftLittleProximal', pattern: /^((little|pinky)_?0?1_?l|left_?(little|pinky)_?proximal|(little|pinky)_?proximal_?l)$/i },
+  { vrmName: 'leftLittleIntermediate', pattern: /^((little|pinky)_?0?2_?l|left_?(little|pinky)_?intermediate|(little|pinky)_?intermediate_?l)$/i },
+  { vrmName: 'leftLittleDistal', pattern: /^((little|pinky)_?0?3_?l|left_?(little|pinky)_?distal|(little|pinky)_?distal_?l)$/i },
+  { vrmName: 'rightThumbMetacarpal', pattern: /^(thumb_?0?1_?r|right_?thumb_?metacarpal|thumb_?metacarpal_?r)$/i },
+  { vrmName: 'rightThumbProximal', pattern: /^(thumb_?0?2_?r|right_?thumb_?proximal|thumb_?proximal_?r)$/i },
+  { vrmName: 'rightThumbDistal', pattern: /^(thumb_?0?3_?r|right_?thumb_?distal|thumb_?distal_?r)$/i },
+  { vrmName: 'rightIndexProximal', pattern: /^(index_?0?1_?r|right_?index_?proximal|index_?proximal_?r)$/i },
+  { vrmName: 'rightIndexIntermediate', pattern: /^(index_?0?2_?r|right_?index_?intermediate|index_?intermediate_?r)$/i },
+  { vrmName: 'rightIndexDistal', pattern: /^(index_?0?3_?r|right_?index_?distal|index_?distal_?r)$/i },
+  { vrmName: 'rightMiddleProximal', pattern: /^(middle_?0?1_?r|right_?middle_?proximal|middle_?proximal_?r)$/i },
+  { vrmName: 'rightMiddleIntermediate', pattern: /^(middle_?0?2_?r|right_?middle_?intermediate|middle_?intermediate_?r)$/i },
+  { vrmName: 'rightMiddleDistal', pattern: /^(middle_?0?3_?r|right_?middle_?distal|middle_?distal_?r)$/i },
+  { vrmName: 'rightRingProximal', pattern: /^(ring_?0?1_?r|right_?ring_?proximal|ring_?proximal_?r)$/i },
+  { vrmName: 'rightRingIntermediate', pattern: /^(ring_?0?2_?r|right_?ring_?intermediate|ring_?intermediate_?r)$/i },
+  { vrmName: 'rightRingDistal', pattern: /^(ring_?0?3_?r|right_?ring_?distal|ring_?distal_?r)$/i },
+  { vrmName: 'rightLittleProximal', pattern: /^((little|pinky)_?0?1_?r|right_?(little|pinky)_?proximal|(little|pinky)_?proximal_?r)$/i },
+  { vrmName: 'rightLittleIntermediate', pattern: /^((little|pinky)_?0?2_?r|right_?(little|pinky)_?intermediate|(little|pinky)_?intermediate_?r)$/i },
+  { vrmName: 'rightLittleDistal', pattern: /^((little|pinky)_?0?3_?r|right_?(little|pinky)_?distal|(little|pinky)_?distal_?r)$/i },
 ];
 
 export function mapJointsToVrmHumanoid(
@@ -461,13 +499,14 @@ export function packVrm(input: VrmExportInput): ArrayBuffer {
     presetExpressions[preset] = {
       morphTargetBinds,
       isBinary: false,
-      overrideBlink: 'none',
+      overrideBlink: BLINK_OVERRIDE_PRESETS.has(preset) ? 'block' : 'none',
       overrideLookAt: 'none',
       overrideMouth: 'none',
     };
   }
 
   const hasEyeBones = 'leftEye' in humanBones && 'rightEye' in humanBones;
+  const lookAtOutputScale = hasEyeBones ? 10 : 1;
   const lookAtOffset: Vec3Tuple = input.eyeLookAtOffset
     ? [input.eyeLookAtOffset[0], input.eyeLookAtOffset[1], input.eyeLookAtOffset[2]]
     : [0, 0.14, 0.04];
@@ -506,10 +545,10 @@ export function packVrm(input: VrmExportInput): ArrayBuffer {
     lookAt: {
       offsetFromHeadBone: lookAtOffset,
       type: hasEyeBones ? 'bone' : 'expression',
-      rangeMapHorizontalInner: { inputMaxValue: 90, outputScale: 10 },
-      rangeMapHorizontalOuter: { inputMaxValue: 90, outputScale: 10 },
-      rangeMapVerticalDown: { inputMaxValue: 90, outputScale: 10 },
-      rangeMapVerticalUp: { inputMaxValue: 90, outputScale: 10 },
+      rangeMapHorizontalInner: { inputMaxValue: 90, outputScale: lookAtOutputScale },
+      rangeMapHorizontalOuter: { inputMaxValue: 90, outputScale: lookAtOutputScale },
+      rangeMapVerticalDown: { inputMaxValue: 90, outputScale: lookAtOutputScale },
+      rangeMapVerticalUp: { inputMaxValue: 90, outputScale: lookAtOutputScale },
     },
     expressions: {
       preset: presetExpressions,

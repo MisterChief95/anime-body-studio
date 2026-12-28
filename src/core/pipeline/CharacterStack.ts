@@ -7,6 +7,7 @@ import type {
   FaceShapeParams,
   HairBoneChainDef,
   HairParams,
+  JointDef,
   ProportionParams,
   QuadMesh,
   RenderSnapshot,
@@ -14,6 +15,7 @@ import type {
   SparseSculptDelta,
   Vec3Tuple,
 } from '../types.ts';
+import { mat4Multiply } from '../math/mat4.ts';
 import { buildControlRigMeta, loadArchetype } from '../archetypes/ArchetypeLoader.ts';
 import {
   adaptMorphsTangentSpace,
@@ -25,7 +27,7 @@ import {
 } from '../face/FaceMorphs.ts';
 import { generateBasicHair, type HairGeometryOutput } from '../hair/HairBuilder.ts';
 import { generateClothing, type ClothingGeometryOutput } from '../clothing/ClothingBuilder.ts';
-import { cullOccludedBodyFaces } from '../clothing/OcclusionCuller.ts';
+import { cullOccludedBodyFaces, type OcclusionCullResult } from '../clothing/OcclusionCuller.ts';
 import { packUvAtlasSkyline, remapUvsIntoRect, type UvIslandRect } from '../clothing/UvAtlasPacker.ts';
 import { applyLimbAnatomy } from '../mesh/LimbAnatomy.ts';
 import { faceOf } from '../mesh/QuadMesh.ts';
@@ -193,10 +195,83 @@ function sameClothingParams(a: ClothingParams | null, b: ClothingParams): boolea
     a.skirtFlare === b.skirtFlare &&
     a.pleatCount === b.pleatCount &&
     a.pleatDepth === b.pleatDepth &&
-    a.fabricOffset === b.fabricOffset &&
-    a.topColor === b.topColor &&
-    a.bottomColor === b.bottomColor
+    a.fabricOffset === b.fabricOffset
   );
+}
+
+function skinTangentsLbs(
+  restTangents: Float32Array,
+  posedNormals: Float32Array,
+  boneIndices: Uint16Array,
+  boneWeights: Float32Array,
+  joints: readonly JointDef[],
+  posedWorldMats: Float32Array,
+  outTangents: Float32Array,
+): void {
+  const jointCount = joints.length;
+  const skinMats = new Float32Array(jointCount * 16);
+  for (let j = 0; j < jointCount; j++) {
+    mat4Multiply(
+      posedWorldMats.subarray(j * 16, j * 16 + 16),
+      joints[j].inverseBindMatrix,
+      skinMats.subarray(j * 16, j * 16 + 16),
+    );
+  }
+  const vertCount = Math.floor(restTangents.length / 4);
+  for (let v = 0; v < vertCount; v++) {
+    const t4 = v * 4;
+    const n3 = v * 3;
+    const tx0 = restTangents[t4];
+    const ty0 = restTangents[t4 + 1];
+    const tz0 = restTangents[t4 + 2];
+    const tw = restTangents[t4 + 3];
+    let r00 = 0, r10 = 0, r20 = 0;
+    let r01 = 0, r11 = 0, r21 = 0;
+    let r02 = 0, r12 = 0, r22 = 0;
+    let wSum = 0;
+    for (let k = 0; k < 4; k++) {
+      const w = boneWeights[t4 + k];
+      if (w <= 0) continue;
+      const ji = boneIndices[t4 + k];
+      if (ji >= jointCount) continue;
+      wSum += w;
+      const sOff = ji * 16;
+      r00 += skinMats[sOff] * w; r10 += skinMats[sOff + 1] * w; r20 += skinMats[sOff + 2] * w;
+      r01 += skinMats[sOff + 4] * w; r11 += skinMats[sOff + 5] * w; r21 += skinMats[sOff + 6] * w;
+      r02 += skinMats[sOff + 8] * w; r12 += skinMats[sOff + 9] * w; r22 += skinMats[sOff + 10] * w;
+    }
+    let tx = tx0, ty = ty0, tz = tz0;
+    if (wSum > 1e-6) {
+      const invW = 1 / wSum;
+      tx = (r00 * tx0 + r01 * ty0 + r02 * tz0) * invW;
+      ty = (r10 * tx0 + r11 * ty0 + r12 * tz0) * invW;
+      tz = (r20 * tx0 + r21 * ty0 + r22 * tz0) * invW;
+    }
+    const nx = posedNormals[n3];
+    const ny = posedNormals[n3 + 1];
+    const nz = posedNormals[n3 + 2];
+    const ndt = nx * tx + ny * ty + nz * tz;
+    tx -= nx * ndt;
+    ty -= ny * ndt;
+    tz -= nz * ndt;
+    const len = Math.hypot(tx, ty, tz);
+    if (len > 1e-6) {
+      outTangents[t4] = tx / len;
+      outTangents[t4 + 1] = ty / len;
+      outTangents[t4 + 2] = tz / len;
+    } else {
+      const ux = Math.abs(ny) < 0.99 ? 0 : 1;
+      const uy = Math.abs(ny) < 0.99 ? 1 : 0;
+      const fx = uy * nz;
+      const fy = -ux * nz;
+      const fz = ux * ny - uy * nx;
+      const fLen = Math.hypot(fx, fy, fz) || 1;
+      outTangents[t4] = fx / fLen;
+      outTangents[t4 + 1] = fy / fLen;
+      outTangents[t4 + 2] = fz / fLen;
+    }
+    outTangents[t4 + 3] = tw;
+  }
 }
 
 function cloneClothingParams(c: ClothingParams): ClothingParams {
@@ -240,7 +315,14 @@ export class CharacterStack {
   private lastHairTopoSig = '';
   private lastClothingTopoSig = '';
   private lastSubdivLevel: 0 | 1 | 2 = 0;
+  private lastRenderVertCount = 0;
+  private lastIndexCount = 0;
   private frameId = 0;
+
+  private occlusionCacheTopo: BakedTopologyCache | null = null;
+  private occlusionCacheCloth: ClothingGeometryOutput | null = null;
+  private occlusionCacheMode: string = '';
+  private occlusionCacheResult: OcclusionCullResult | null = null;
 
   private bakedKey: BakedRestCacheKey | null = null;
   private bakedRest: BakedCharacterRest | null = null;
@@ -260,6 +342,7 @@ export class CharacterStack {
 
   private hairPosedPosScratch: Float32Array | null = null;
   private hairPosedNormScratch: Float32Array | null = null;
+  private hairPosedTanScratch: Float32Array | null = null;
 
   private clothCacheBakedKey: BakedRestCacheKey | null = null;
   private clothCacheParams: ClothingParams | null = null;
@@ -272,6 +355,7 @@ export class CharacterStack {
 
   private clothPosedPosScratch: Float32Array | null = null;
   private clothPosedNormScratch: Float32Array | null = null;
+  private clothPosedTanScratch: Float32Array | null = null;
 
   private workPosScratch: Float32Array | null = null;
   private workNormScratch: Float32Array | null = null;
@@ -699,6 +783,34 @@ export class CharacterStack {
     }
   }
 
+  private ensureOcclusionCull(
+    baked: BakedCharacterRest,
+    topo: BakedTopologyCache,
+    clothing: ClothingGeometryOutput | null,
+    occlusionMode: ClothingParams['occlusionMode'],
+  ): OcclusionCullResult {
+    if (
+      this.occlusionCacheResult &&
+      this.occlusionCacheTopo === topo &&
+      this.occlusionCacheCloth === clothing &&
+      this.occlusionCacheMode === occlusionMode
+    ) {
+      return this.occlusionCacheResult;
+    }
+    const result = cullOccludedBodyFaces(
+      baked.mesh,
+      topo.indices,
+      topo.triangleMaterials,
+      clothing ? clothing.coveredBodyFaces : [],
+      occlusionMode,
+    );
+    this.occlusionCacheTopo = topo;
+    this.occlusionCacheCloth = clothing;
+    this.occlusionCacheMode = occlusionMode;
+    this.occlusionCacheResult = result;
+    return result;
+  }
+
   /**
    * Computes exact merged (culled body + hair + clothing) vertex and index counts
    * so `CoreWorker` can acquire the right-sized buffer slot before calling `evaluate()`.
@@ -711,13 +823,7 @@ export class CharacterStack {
     // Keep viewport buffers unflipped; diagnostic V-flip is applied solely by AnimeToonTSL shader uniform.
     const hair = this.ensureHair(recipe, baked, false, false);
     const clothing = this.ensureClothing(recipe, baked, false, false);
-    const cull = cullOccludedBodyFaces(
-      baked.mesh,
-      topo.indices,
-      topo.triangleMaterials,
-      clothing ? clothing.coveredBodyFaces : [],
-      recipe.clothing.occlusionMode,
-    );
+    const cull = this.ensureOcclusionCull(baked, topo, clothing, recipe.clothing.occlusionMode);
     return {
       renderVertCount:
         topo.table.renderVertCount +
@@ -737,32 +843,39 @@ export class CharacterStack {
       throw new Error('CharacterStack: no archetype loaded (call loadArchetype first)');
     }
 
+    const { rest: baked, topo } = this.ensureBakedState(recipe);
+    // Keep viewport buffers unflipped; diagnostic V-flip is applied solely by AnimeToonTSL shader uniform.
+    const hair = this.ensureHair(recipe, baked, false, false);
+    const clothing = this.ensureClothing(recipe, baked, false, false);
+    const cull = this.ensureOcclusionCull(baked, topo, clothing, recipe.clothing.occlusionMode);
+    const table = topo.table;
+    const baseIndices = cull.filteredIndices;
+
+    const nextRvCount =
+      table.renderVertCount +
+      (hair ? hair.vertCount : 0) +
+      (clothing ? clothing.vertCount : 0);
+    const nextIndexCount =
+      baseIndices.length +
+      (hair ? hair.indexCount : 0) +
+      (clothing ? clothing.indexCount : 0);
+
     const hairSig = getHairTopologySignature(recipe.hair);
     const clothSig = getClothingTopologySignature(recipe.clothing);
     if (
       this.lastHairTopoSig !== hairSig ||
       this.lastClothingTopoSig !== clothSig ||
-      this.lastSubdivLevel !== recipe.subdivLevel
+      this.lastSubdivLevel !== recipe.subdivLevel ||
+      this.lastRenderVertCount !== nextRvCount ||
+      this.lastIndexCount !== nextIndexCount
     ) {
       this.lastHairTopoSig = hairSig;
       this.lastClothingTopoSig = clothSig;
       this.lastSubdivLevel = recipe.subdivLevel;
+      this.lastRenderVertCount = nextRvCount;
+      this.lastIndexCount = nextIndexCount;
       this.topologyRevision += 1;
     }
-
-    const { rest: baked, topo } = this.ensureBakedState(recipe);
-    // Keep viewport buffers unflipped; diagnostic V-flip is applied solely by AnimeToonTSL shader uniform.
-    const hair = this.ensureHair(recipe, baked, false, false);
-    const clothing = this.ensureClothing(recipe, baked, false, false);
-    const cull = cullOccludedBodyFaces(
-      baked.mesh,
-      topo.indices,
-      topo.triangleMaterials,
-      clothing ? clothing.coveredBodyFaces : [],
-      recipe.clothing.occlusionMode,
-    );
-    const table = topo.table;
-    const baseIndices = cull.filteredIndices;
     const bodyRvCount = table.renderVertCount;
     const bodyIndexCount = baseIndices.length;
     const hairVertCount = hair ? hair.vertCount : 0;
@@ -872,14 +985,17 @@ export class CharacterStack {
 
     let hairPos: Float32Array | null = null;
     let hairNorm: Float32Array | null = null;
+    let hairTan: Float32Array | null = null;
     if (hair) {
       if (posedWorldForHair) {
         if (!this.hairPosedPosScratch || this.hairPosedPosScratch.length !== hair.vertCount * 3) {
           this.hairPosedPosScratch = new Float32Array(hair.vertCount * 3);
           this.hairPosedNormScratch = new Float32Array(hair.vertCount * 3);
+          this.hairPosedTanScratch = new Float32Array(hair.vertCount * 4);
         }
         hairPos = this.hairPosedPosScratch;
         hairNorm = this.hairPosedNormScratch!;
+        hairTan = this.hairPosedTanScratch!;
         if (recipe.pose.skinningMode === 'dqs') {
           skinMeshDqs(
             hair.positions,
@@ -903,22 +1019,35 @@ export class CharacterStack {
             hairNorm,
           );
         }
+        skinTangentsLbs(
+          hair.tangents,
+          hairNorm,
+          hair.boneIndices,
+          hair.boneWeights,
+          baked.joints,
+          posedWorldForHair,
+          hairTan,
+        );
       } else {
         hairPos = hair.positions;
         hairNorm = hair.normals;
+        hairTan = hair.tangents;
       }
     }
 
     let clothPos: Float32Array | null = null;
     let clothNorm: Float32Array | null = null;
+    let clothTan: Float32Array | null = null;
     if (clothing) {
       if (posedWorldForHair) {
         if (!this.clothPosedPosScratch || this.clothPosedPosScratch.length !== clothing.vertCount * 3) {
           this.clothPosedPosScratch = new Float32Array(clothing.vertCount * 3);
           this.clothPosedNormScratch = new Float32Array(clothing.vertCount * 3);
+          this.clothPosedTanScratch = new Float32Array(clothing.vertCount * 4);
         }
         clothPos = this.clothPosedPosScratch;
         clothNorm = this.clothPosedNormScratch!;
+        clothTan = this.clothPosedTanScratch!;
         if (recipe.pose.skinningMode === 'dqs') {
           skinMeshDqs(
             clothing.positions,
@@ -942,9 +1071,19 @@ export class CharacterStack {
             clothNorm,
           );
         }
+        skinTangentsLbs(
+          clothing.tangents,
+          clothNorm,
+          clothing.boneIndices,
+          clothing.boneWeights,
+          baked.joints,
+          posedWorldForHair,
+          clothTan,
+        );
       } else {
         clothPos = clothing.positions;
         clothNorm = clothing.normals;
+        clothTan = clothing.tangents;
       }
     }
 
@@ -979,10 +1118,10 @@ export class CharacterStack {
     let vertCursor = bodyRvCount;
     let idxCursor = bodyIndexCount;
 
-    if (hair && hairPos && hairNorm) {
+    if (hair && hairPos && hairNorm && hairTan) {
       positions.set(hairPos, vertCursor * 3);
       normals.set(hairNorm, vertCursor * 3);
-      tangents.set(hair.tangents, vertCursor * 4);
+      tangents.set(hairTan, vertCursor * 4);
       uv0.set(hair.uv0, vertCursor * 2);
       outlineOct.set(hair.outlineOct, vertCursor * 2);
       outlineParams.set(hair.outlineParams, vertCursor * 2);
@@ -994,10 +1133,10 @@ export class CharacterStack {
       idxCursor += hairIndexCount;
     }
 
-    if (clothing && clothPos && clothNorm) {
+    if (clothing && clothPos && clothNorm && clothTan) {
       positions.set(clothPos, vertCursor * 3);
       normals.set(clothNorm, vertCursor * 3);
-      tangents.set(clothing.tangents, vertCursor * 4);
+      tangents.set(clothTan, vertCursor * 4);
       uv0.set(clothing.uv0, vertCursor * 2);
       outlineOct.set(clothing.outlineOct, vertCursor * 2);
       outlineParams.set(clothing.outlineParams, vertCursor * 2);
