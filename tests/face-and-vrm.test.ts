@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { loadTestArchetypeFixture } from './fixtures/TestArchetypeBuilder.ts';
 import {
   STANDARD_EXPRESSION_NAMES,
   VertFlag,
@@ -38,12 +37,7 @@ import { CharacterStack } from '../src/core/pipeline/CharacterStack.ts';
 import { WorkerRuntime, getWorkerOutTransferList } from '../src/core/pipeline/CoreWorker.ts';
 
 function loadPlaceholder(): { manifest: ArchetypeManifest; binary: ArrayBuffer } {
-  const manifestPath = resolve('assets/archetypes/placeholder_v1/1.0.0/archetype.arch.json');
-  const binPath = resolve('assets/archetypes/placeholder_v1/1.0.0/archetype.arch.bin');
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as ArchetypeManifest;
-  const raw = readFileSync(binPath);
-  const binary = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
-  return { manifest, binary };
+  return loadTestArchetypeFixture();
 }
 
 function makeDefaultRecipe(manifest: ArchetypeManifest) {

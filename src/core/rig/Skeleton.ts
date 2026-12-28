@@ -409,120 +409,148 @@ export function applyProportionsAndBake(
     ...srcMesh,
     pos: newPos,
     normal: new Float32Array(vertCount * 3),
+    heCrease: new Float32Array(srcMesh.heCrease),
   };
 
   // 6. Optional A-pose -> T-pose bake via LBS
   if (bakeTPose && manifest.bindPose === 'a_pose') {
-    const hasAToT = joints.some((j) => j.aToTRot !== undefined);
-    if (hasAToT) {
-      computeVertexNormals(outMesh);
+    bakeTPoseInPlace(outMesh, joints, morphs, manifest.bindPose);
+  }
 
-      const tPoseWorldMats = new Float32Array(jointCount * 16);
-      const tPoseLocalRots: QuatTuple[] = new Array(jointCount);
-      const localMat = new Float32Array(16);
-      const tVisited = new Uint8Array(jointCount);
-      const rotOut = new Float32Array(4);
+  // 7. Re-ground character so lowest foot vertex sits cleanly at y = 0
+  regroundAndRecomputeIbms(outMesh, joints);
 
-      const composeTPose = (idx: number): void => {
-        if (tVisited[idx] === 2) return;
-        tVisited[idx] = 1;
-        const j = joints[idx];
-        const p = j.parentIndex;
-        if (p >= 0) composeTPose(p);
+  return { mesh: outMesh, joints, morphs };
+}
 
-        if (j.aToTRot) {
-          quatMultiply(j.restLocalRot, j.aToTRot, rotOut);
-          quatNormalize(rotOut, rotOut);
-          tPoseLocalRots[idx] = [rotOut[0], rotOut[1], rotOut[2], rotOut[3]];
-        } else {
-          tPoseLocalRots[idx] = [
-            j.restLocalRot[0],
-            j.restLocalRot[1],
-            j.restLocalRot[2],
-            j.restLocalRot[3],
-          ];
-        }
+/**
+ * Bakes A-pose -> T-pose in-place on `outMesh`, `joints`, and `morphs`,
+ * rotating A-pose sculpt deltas cleanly with the arms/hands.
+ */
+export function bakeTPoseInPlace(
+  outMesh: QuadMesh,
+  joints: JointDef[],
+  morphs: MorphTargetDef[],
+  bindPose: 'a_pose' | 't_pose',
+): void {
+  if (bindPose !== 'a_pose') return;
+  const hasAToT = joints.some((j) => j.aToTRot !== undefined);
+  if (!hasAToT) return;
 
-        mat4FromTranslationRotationScale(j.restLocalPos, tPoseLocalRots[idx], UNIT_SCALE, localMat);
-        const dst = tPoseWorldMats.subarray(idx * 16, idx * 16 + 16);
-        if (p >= 0) {
-          mat4Multiply(tPoseWorldMats.subarray(p * 16, p * 16 + 16), localMat, dst);
-        } else {
-          dst.set(localMat);
-        }
-        tVisited[idx] = 2;
-      };
+  const vertCount = outMesh.vertCount;
+  const jointCount = joints.length;
+  computeVertexNormals(outMesh);
 
-      for (let j = 0; j < jointCount; j++) {
-        composeTPose(j);
-      }
+  const tPoseWorldMats = new Float32Array(jointCount * 16);
+  const tPoseLocalRots: QuatTuple[] = new Array(jointCount);
+  const localMat = new Float32Array(16);
+  const tVisited = new Uint8Array(jointCount);
+  const rotOut = new Float32Array(4);
 
-      const bakedPos = new Float32Array(vertCount * 3);
-      const bakedNorm = new Float32Array(vertCount * 3);
-      skinMeshLbs(
-        outMesh.pos,
-        outMesh.normal,
-        outMesh.boneIndices,
-        outMesh.boneWeights,
-        joints,
-        tPoseWorldMats,
-        bakedPos,
-        bakedNorm,
+  const composeTPose = (idx: number): void => {
+    if (tVisited[idx] === 2) return;
+    tVisited[idx] = 1;
+    const j = joints[idx];
+    const p = j.parentIndex;
+    if (p >= 0) composeTPose(p);
+
+    if (j.aToTRot) {
+      quatMultiply(j.restLocalRot, j.aToTRot, rotOut);
+      quatNormalize(rotOut, rotOut);
+      tPoseLocalRots[idx] = [rotOut[0], rotOut[1], rotOut[2], rotOut[3]];
+    } else {
+      tPoseLocalRots[idx] = [
+        j.restLocalRot[0],
+        j.restLocalRot[1],
+        j.restLocalRot[2],
+        j.restLocalRot[3],
+      ];
+    }
+
+    mat4FromTranslationRotationScale(j.restLocalPos, tPoseLocalRots[idx], UNIT_SCALE, localMat);
+    const dst = tPoseWorldMats.subarray(idx * 16, idx * 16 + 16);
+    if (p >= 0) {
+      mat4Multiply(tPoseWorldMats.subarray(p * 16, p * 16 + 16), localMat, dst);
+    } else {
+      dst.set(localMat);
+    }
+    tVisited[idx] = 2;
+  };
+
+  for (let j = 0; j < jointCount; j++) {
+    composeTPose(j);
+  }
+
+  const bakedPos = new Float32Array(vertCount * 3);
+  const bakedNorm = new Float32Array(vertCount * 3);
+  skinMeshLbs(
+    outMesh.pos,
+    outMesh.normal,
+    outMesh.boneIndices,
+    outMesh.boneWeights,
+    joints,
+    tPoseWorldMats,
+    bakedPos,
+    bakedNorm,
+  );
+  outMesh.pos.set(bakedPos);
+
+  if (morphs.length > 0) {
+    const skinMats = new Float32Array(jointCount * 16);
+    for (let j = 0; j < jointCount; j++) {
+      mat4Multiply(
+        tPoseWorldMats.subarray(j * 16, j * 16 + 16),
+        joints[j].inverseBindMatrix,
+        skinMats.subarray(j * 16, j * 16 + 16),
       );
-      outMesh.pos.set(bakedPos);
+    }
+    for (let m = 0; m < morphs.length; m++) {
+      const deltas = morphs[m].deltas;
+      for (let v = 0; v < vertCount; v++) {
+        const v3 = v * 3;
+        const dx = deltas[v3];
+        const dy = deltas[v3 + 1];
+        const dz = deltas[v3 + 2];
+        if (dx === 0 && dy === 0 && dz === 0) continue;
 
-      // Rotate morph deltas by blended A->T skinning rotation if any vertex is weighted to rotated bones
-      if (morphs.length > 0) {
-        const skinMats = new Float32Array(jointCount * 16);
-        for (let j = 0; j < jointCount; j++) {
-          mat4Multiply(
-            tPoseWorldMats.subarray(j * 16, j * 16 + 16),
-            joints[j].inverseBindMatrix,
-            skinMats.subarray(j * 16, j * 16 + 16),
-          );
+        const b4 = v * 4;
+        let r00 = 0, r10 = 0, r20 = 0;
+        let r01 = 0, r11 = 0, r21 = 0;
+        let r02 = 0, r12 = 0, r22 = 0;
+        for (let k = 0; k < 4; k++) {
+          const w = outMesh.boneWeights[b4 + k];
+          if (w <= 0) continue;
+          const sOff = outMesh.boneIndices[b4 + k] * 16;
+          r00 += skinMats[sOff] * w; r10 += skinMats[sOff + 1] * w; r20 += skinMats[sOff + 2] * w;
+          r01 += skinMats[sOff + 4] * w; r11 += skinMats[sOff + 5] * w; r21 += skinMats[sOff + 6] * w;
+          r02 += skinMats[sOff + 8] * w; r12 += skinMats[sOff + 9] * w; r22 += skinMats[sOff + 10] * w;
         }
-        for (let m = 0; m < morphs.length; m++) {
-          const deltas = morphs[m].deltas;
-          for (let v = 0; v < vertCount; v++) {
-            const v3 = v * 3;
-            const dx = deltas[v3];
-            const dy = deltas[v3 + 1];
-            const dz = deltas[v3 + 2];
-            if (dx === 0 && dy === 0 && dz === 0) continue;
-
-            const b4 = v * 4;
-            let r00 = 0, r10 = 0, r20 = 0;
-            let r01 = 0, r11 = 0, r21 = 0;
-            let r02 = 0, r12 = 0, r22 = 0;
-            for (let k = 0; k < 4; k++) {
-              const w = outMesh.boneWeights[b4 + k];
-              if (w <= 0) continue;
-              const sOff = outMesh.boneIndices[b4 + k] * 16;
-              r00 += skinMats[sOff] * w; r10 += skinMats[sOff + 1] * w; r20 += skinMats[sOff + 2] * w;
-              r01 += skinMats[sOff + 4] * w; r11 += skinMats[sOff + 5] * w; r21 += skinMats[sOff + 6] * w;
-              r02 += skinMats[sOff + 8] * w; r12 += skinMats[sOff + 9] * w; r22 += skinMats[sOff + 10] * w;
-            }
-            deltas[v3] = r00 * dx + r01 * dy + r02 * dz;
-            deltas[v3 + 1] = r10 * dx + r11 * dy + r12 * dz;
-            deltas[v3 + 2] = r20 * dx + r21 * dy + r22 * dz;
-          }
-        }
-      }
-
-      // Update joints to T-pose restLocalRot & restWorldPos
-      for (let j = 0; j < jointCount; j++) {
-        joints[j].restLocalRot = tPoseLocalRots[j];
-        const mOff = j * 16;
-        joints[j].restWorldPos = [
-          tPoseWorldMats[mOff + 12],
-          tPoseWorldMats[mOff + 13],
-          tPoseWorldMats[mOff + 14],
-        ];
+        deltas[v3] = r00 * dx + r01 * dy + r02 * dz;
+        deltas[v3 + 1] = r10 * dx + r11 * dy + r12 * dz;
+        deltas[v3 + 2] = r20 * dx + r21 * dy + r22 * dz;
       }
     }
   }
 
-  // 7. Re-ground character so lowest foot vertex sits cleanly at y = 0
+  for (let j = 0; j < jointCount; j++) {
+    joints[j].restLocalRot = tPoseLocalRots[j];
+    const mOff = j * 16;
+    joints[j].restWorldPos = [
+      tPoseWorldMats[mOff + 12],
+      tPoseWorldMats[mOff + 13],
+      tPoseWorldMats[mOff + 14],
+    ];
+  }
+
+  regroundAndRecomputeIbms(outMesh, joints);
+}
+
+/**
+ * Re-grounds `outMesh` + `joints` to minY = 0 and recomputes strictly unit-scale IBMs.
+ */
+export function regroundAndRecomputeIbms(outMesh: QuadMesh, joints: JointDef[]): void {
+  const vertCount = outMesh.vertCount;
+  const jointCount = joints.length;
   let minY = Infinity;
   for (let v = 0; v < vertCount; v++) {
     const y = outMesh.pos[v * 3 + 1];
@@ -540,7 +568,6 @@ export function applyProportionsAndBake(
     }
   }
 
-  // 8. Recompute strictly unit-scale inverseBindMatrix for every joint
   const finalIbms = computeInverseBindMatrices(joints);
   for (let j = 0; j < jointCount; j++) {
     const slice = finalIbms.subarray(j * 16, j * 16 + 16);
@@ -549,8 +576,5 @@ export function applyProportionsAndBake(
     }
   }
 
-  // 9. Recompute vertex normals on baked rest mesh
   computeVertexNormals(outMesh);
-
-  return { mesh: outMesh, joints, morphs };
 }

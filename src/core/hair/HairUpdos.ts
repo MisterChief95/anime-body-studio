@@ -93,13 +93,40 @@ export function appendLoftedBun(
     }
   }
 
-  // Close poles with 2 quads each (100% quad topology!)
+  // Close bottom and top poles cleanly with zero gap using center vertices (100% quads)
   const bot = grid[0];
   const top = grid[latSegs];
-  target.addQuad(bot[3], bot[2], bot[1], bot[0]);
-  target.addQuad(bot[7], bot[6], bot[5], bot[4]);
-  target.addQuad(top[0], top[1], top[2], top[3]);
-  target.addQuad(top[4], top[5], top[6], top[7]);
+  const botPoleIdx = target.addVert(
+    [
+      spec.center[0] + a[0] * r * (0.85 - 0.72),
+      spec.center[1] + a[1] * r * (0.85 - 0.72),
+      spec.center[2] + a[2] * r * (0.85 - 0.72),
+    ],
+    0.5,
+    0.0,
+    0.95,
+    headJointIdx,
+    1.0,
+  );
+  const topPoleIdx = target.addVert(
+    [
+      spec.center[0] + a[0] * r * (0.85 + 0.72),
+      spec.center[1] + a[1] * r * (0.85 + 0.72),
+      spec.center[2] + a[2] * r * (0.85 + 0.72),
+    ],
+    0.5,
+    1.0,
+    0.95,
+    headJointIdx,
+    1.0,
+  );
+  for (let k = 0; k < lonSegs; k += 2) {
+    const i0 = k;
+    const i1 = (k + 1) % lonSegs;
+    const i2 = (k + 2) % lonSegs;
+    target.addQuad(bot[i2], bot[i1], bot[i0], botPoleIdx);
+    target.addQuad(top[i0], top[i1], top[i2], topPoleIdx);
+  }
 
   const nodes: HairBoneChainNode[] = [
     { name: `${spec.chainName}_0`, worldPos: [...spec.center], hitRadius: r * 0.75 },

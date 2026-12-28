@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import type { ArchetypeManifest } from '../src/core/types.ts';
+import { loadTestArchetypeFixture } from './fixtures/TestArchetypeBuilder.ts';
 import { loadArchetype, buildControlRigMeta } from '../src/core/archetypes/ArchetypeLoader.ts';
 import { buildRenderVertexTable } from '../src/core/mesh/RenderVertexTable.ts';
 import { triangulateQuadMesh } from '../src/core/mesh/Triangulate.ts';
@@ -11,13 +9,8 @@ import { createDefaultRecipe } from '../src/core/io/RecipeSchema.ts';
 import { packGlb, createProceduralTestAnimation } from '../src/core/io/GltfPacker.ts';
 import { validateGlb, parseGlb, readAccessor } from '../src/core/io/GltfValidator.ts';
 
-const PLACEHOLDER_DIR = resolve('assets/archetypes/placeholder_v1/1.0.0');
-
 function loadCheckedInPlaceholder() {
-  const manifestJson = readFileSync(resolve(PLACEHOLDER_DIR, 'archetype.arch.json'), 'utf8');
-  const manifest = JSON.parse(manifestJson) as ArchetypeManifest;
-  const binBuf = readFileSync(resolve(PLACEHOLDER_DIR, 'archetype.arch.bin'));
-  const binary = binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength);
+  const { manifest, binary } = loadTestArchetypeFixture();
   return loadArchetype(manifest, binary, { validateInvariants: true });
 }
 

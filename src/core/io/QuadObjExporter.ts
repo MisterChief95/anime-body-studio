@@ -38,6 +38,12 @@ function slotMaterialName(slot: number): string {
     case MaterialSlot.Hair: return 'AnimeHair';
     case MaterialSlot.Clothing: return 'AnimeClothing';
     case MaterialSlot.ClothingSecondary: return 'AnimeClothingBottom';
+    case MaterialSlot.EyeSclera: return 'AnimeEyeSclera';
+    case MaterialSlot.EyeHighlight: return 'AnimeEyeHighlight';
+    case MaterialSlot.Lash: return 'AnimeLash';
+    case MaterialSlot.Brow: return 'AnimeBrow';
+    case MaterialSlot.Lip: return 'AnimeLip';
+    case MaterialSlot.MouthInterior: return 'AnimeMouthInterior';
     default: return 'AnimeBody';
   }
 }

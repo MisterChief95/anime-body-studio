@@ -33,6 +33,7 @@ function isAnatomyShapeNeutral(a: AnatomyParams): boolean {
     a.bustSize === 0 &&
     a.bustLift === 0 &&
     a.bustSpacing === 0 &&
+    a.underbustCrease === 0.5 &&
     a.waistTaper === 0 &&
     a.gluteVolume === 0 &&
     a.thighFullness === 0 &&

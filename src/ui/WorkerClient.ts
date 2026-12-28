@@ -34,35 +34,6 @@ interface PendingTextExport {
   reject: (err: Error) => void;
 }
 
-const DEFAULT_MANIFEST_URL = new URL(
-  '../../assets/archetypes/placeholder_v1/1.0.0/archetype.arch.json',
-  import.meta.url,
-).href;
-
-const DEFAULT_BINARY_URL = new URL(
-  '../../assets/archetypes/placeholder_v1/1.0.0/archetype.arch.bin',
-  import.meta.url,
-).href;
-
-const FALLBACK_MANIFEST_URL = '/assets/archetypes/placeholder_v1/1.0.0/archetype.arch.json';
-const FALLBACK_BINARY_URL = '/assets/archetypes/placeholder_v1/1.0.0/archetype.arch.bin';
-
-async function fetchWithFallback(primaryUrl: string, fallbackUrl: string): Promise<Response> {
-  try {
-    const res = await fetch(primaryUrl);
-    if (res.ok) return res;
-  } catch {
-    // Fall through to fallback path
-  }
-  const fallbackRes = await fetch(fallbackUrl);
-  if (!fallbackRes.ok) {
-    throw new Error(
-      `Failed to fetch archetype asset (${fallbackRes.status} ${fallbackRes.statusText})`,
-    );
-  }
-  return fallbackRes;
-}
-
 export class WorkerClient {
   private readonly worker: Worker;
   private readonly callbacks: WorkerClientCallbacks;
@@ -91,30 +62,6 @@ export class WorkerClient {
       this.rejectPendingExports(new Error(msg));
       this.callbacks.onError?.(msg);
     };
-  }
-
-  async loadDefaultArchetype(
-    recipeOverride?: CharacterRecipe,
-  ): Promise<LoadedArchetypeResult> {
-    const [manifestRes, binaryRes] = await Promise.all([
-      fetchWithFallback(DEFAULT_MANIFEST_URL, FALLBACK_MANIFEST_URL),
-      fetchWithFallback(DEFAULT_BINARY_URL, FALLBACK_BINARY_URL),
-    ]);
-
-    const manifest = (await manifestRes.json()) as ArchetypeManifest;
-    const binary = await binaryRes.arrayBuffer();
-    const recipe = recipeOverride
-      ? cloneRecipe(recipeOverride)
-      : createDefaultRecipe({
-          id: manifest.id,
-          version: manifest.version,
-          topologyHash: manifest.topologyHash,
-          tagsHash: manifest.tagsHash,
-          eyePivotOffset: manifest.eyePivotOffset,
-        });
-
-    this.init(manifest, binary, recipe);
-    return { manifest, recipe };
   }
 
   async loadArchetypeFromFiles(

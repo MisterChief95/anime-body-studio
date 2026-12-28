@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { loadTestArchetypeFixture } from './fixtures/TestArchetypeBuilder.ts';
 import type { ArchetypeManifest } from '../src/core/types.ts';
 import { buildControlRigMeta, loadArchetype } from '../src/core/archetypes/ArchetypeLoader.ts';
 import { generateBasicHair } from '../src/core/hair/HairBuilder.ts';
@@ -19,12 +18,7 @@ import { WorkerRuntime } from '../src/core/pipeline/CoreWorker.ts';
 import { synthesizeExportRigProfile } from '../src/core/rig/RigProfile.ts';
 
 function loadPlaceholder(): { manifest: ArchetypeManifest; binary: ArrayBuffer } {
-  const manifestPath = resolve('assets/archetypes/placeholder_v1/1.0.0/archetype.arch.json');
-  const binPath = resolve('assets/archetypes/placeholder_v1/1.0.0/archetype.arch.bin');
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as ArchetypeManifest;
-  const raw = readFileSync(binPath);
-  const binary = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
-  return { manifest, binary };
+  return loadTestArchetypeFixture();
 }
 
 function makeDefaultRecipe(manifest: ArchetypeManifest) {

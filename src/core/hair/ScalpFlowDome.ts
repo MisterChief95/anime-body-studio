@@ -126,13 +126,20 @@ export function appendPulledBackScalpDome(
     }
   }
 
-  // Close crown pole with 100% quad cap (4 quads joining top ring)
+  // Close crown pole cleanly with an all-quad fan sharing a centerline apex vertex
   const top = grid[latSegs];
-  for (let q = 0; q < lonSegs / 4; q++) {
-    const i0 = (q * 4) % lonSegs;
-    const i1 = (q * 4 + 1) % lonSegs;
-    const i2 = (q * 4 + 2) % lonSegs;
-    const i3 = (q * 4 + 3) % lonSegs;
-    target.addQuad(top[i0], top[i1], top[i2], top[i3]);
+  const crownTop = target.addVert(
+    [0, cy + ry, cz - rz * 0.06],
+    0.5,
+    1.0,
+    0.85,
+    headJointIdx,
+    1.0,
+  );
+  for (let k = 0; k < lonSegs; k += 2) {
+    const i0 = k;
+    const i1 = (k + 1) % lonSegs;
+    const i2 = (k + 2) % lonSegs;
+    target.addQuad(top[i0], top[i1], top[i2], crownTop);
   }
 }

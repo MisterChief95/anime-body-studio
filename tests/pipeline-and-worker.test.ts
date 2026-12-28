@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { loadTestArchetypeFixture } from './fixtures/TestArchetypeBuilder.ts';
 import test from 'node:test';
 import {
   ZoneId,
@@ -26,18 +25,11 @@ import {
   WorkerRuntime,
 } from '../src/core/pipeline/CoreWorker.ts';
 
-const PLACEHOLDER_DIR = resolve('assets/archetypes/placeholder_v1/1.0.0');
-
 function loadCheckedInPlaceholder(): {
   manifest: ArchetypeManifest;
   binary: ArrayBuffer;
 } {
-  const manifest = JSON.parse(
-    readFileSync(resolve(PLACEHOLDER_DIR, 'archetype.arch.json'), 'utf8'),
-  ) as ArchetypeManifest;
-  const buf = readFileSync(resolve(PLACEHOLDER_DIR, 'archetype.arch.bin'));
-  const binary = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-  return { manifest, binary };
+  return loadTestArchetypeFixture();
 }
 
 function makeDefaultRecipe(manifest: ArchetypeManifest): CharacterRecipe {
@@ -580,7 +572,8 @@ test('CharacterStack + WorkerRuntime: dirty-stage caching, flipOutlineV polarity
   stack.evaluate(r3);
   assert.notEqual(stack.getLastBakedRest(), bakedRef1, 'bakeTPose change must re-bake rest state');
 
-  // flipOutlineV polarity round-trip between evaluate() and exportGlb()
+  // flipOutlineV polarity: evaluate() stays unflipped (shader owns diagnostic flip),
+  // while exportGlb() applies flipOutlineV exactly once to TEXCOORD_1.y (no double flip!).
   const rNorm = makeDefaultRecipe(manifest);
   const rFlip = makeDefaultRecipe(manifest);
   rFlip.export.flipOutlineV = true;
@@ -595,7 +588,7 @@ test('CharacterStack + WorkerRuntime: dirty-stage caching, flipOutlineV polarity
 
   for (let rv = 0; rv < snapNorm.renderVertCount; rv++) {
     const a = octDecode(snapNorm.outlineOct[rv * 2], snapNorm.outlineOct[rv * 2 + 1], false);
-    const b = octDecode(snapFlip.outlineOct[rv * 2], snapFlip.outlineOct[rv * 2 + 1], true);
+    const b = octDecode(snapFlip.outlineOct[rv * 2], snapFlip.outlineOct[rv * 2 + 1], false);
     const c = octDecode(tc1Flip[rv * 2], tc1Flip[rv * 2 + 1], true);
     assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-4);
     assert.ok(Math.hypot(a[0] - c[0], a[1] - c[1], a[2] - c[2]) < 1e-4);
