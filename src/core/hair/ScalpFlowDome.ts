@@ -78,8 +78,8 @@ export function appendPulledBackScalpDome(
       ny /= nLen;
       nz /= nLen;
 
-      // Flow field UV + tension ridges toward strongest attractor
-      let flowU = j / lonSegs;
+      // Continuous branch-cut-free flow UV in [0, 1] (no wraparound seam on the dome)
+      let flowU = 0.5 + 0.5 * sinT;
       let flowV = phiT;
       if (attractors.length > 0) {
         let bestDist = Infinity;
@@ -97,7 +97,8 @@ export function appendPulledBackScalpDome(
         const fz = bestA[2] - pz;
         const maxD = Math.max(0.08, bounds.height * 1.15);
         flowV = Math.min(1, Math.max(0, 1 - bestDist / maxD));
-        flowU = 0.5 + Math.atan2(fx, fz + fy * 0.25) / (Math.PI * 2);
+        const fHoriz = Math.hypot(fx, fz + fy * 0.25) || 1;
+        flowU = 0.5 + 0.5 * (fx / fHoriz);
 
         if (tensionRidges > 0) {
           const ridge =

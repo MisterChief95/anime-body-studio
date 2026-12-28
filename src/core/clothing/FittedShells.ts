@@ -102,6 +102,47 @@ export function finalizeGarmentPart(params: {
     normals[p2] += nx; normals[p2 + 1] += ny; normals[p2 + 2] += nz;
   }
 
+  // Accumulate welded smooth outline normals across coincident seam vertices
+  const smoothOutline = new Float32Array(vertCount * 3);
+  const posGroups = new Map<string, number[]>();
+  for (let v = 0; v < vertCount; v++) {
+    const o = v * 3;
+    const key = `${Math.round(positions[o] * 1e5)},${Math.round(positions[o + 1] * 1e5)},${Math.round(positions[o + 2] * 1e5)}`;
+    let list = posGroups.get(key);
+    if (!list) {
+      list = [];
+      posGroups.set(key, list);
+    }
+    list.push(v);
+  }
+  for (const group of posGroups.values()) {
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    for (let i = 0; i < group.length; i++) {
+      const o = group[i] * 3;
+      sx += normals[o];
+      sy += normals[o + 1];
+      sz += normals[o + 2];
+    }
+    const sLen = Math.hypot(sx, sy, sz);
+    if (sLen > 1e-8) {
+      sx /= sLen;
+      sy /= sLen;
+      sz /= sLen;
+    } else {
+      sx = 0;
+      sy = 1;
+      sz = 0;
+    }
+    for (let i = 0; i < group.length; i++) {
+      const o = group[i] * 3;
+      smoothOutline[o] = sx;
+      smoothOutline[o + 1] = sy;
+      smoothOutline[o + 2] = sz;
+    }
+  }
+
   for (let v = 0; v < vertCount; v++) {
     const o = v * 3;
     const len = Math.hypot(normals[o], normals[o + 1], normals[o + 2]);
@@ -203,7 +244,18 @@ export function finalizeGarmentPart(params: {
     tangents[r4 + 2] = tz;
     tangents[r4 + 3] = w;
 
-    const [octX, octY] = octEncode(0, 0, 1);
+    // Project welded smooth outline normal into this split vertex's (T, B, N) tangent frame
+    const bx = (ny * tz - nz * ty) * w;
+    const by = (nz * tx - nx * tz) * w;
+    const bz = (nx * ty - ny * tx) * w;
+    const snx = smoothOutline[r3];
+    const sny = smoothOutline[r3 + 1];
+    const snz = smoothOutline[r3 + 2];
+    const otx = snx * tx + sny * ty + snz * tz;
+    const oty = snx * bx + sny * by + snz * bz;
+    const otz = snx * nx + sny * ny + snz * nz;
+
+    const [octX, octY] = octEncode(otx, oty, otz);
     const uvDst = v * 2;
     outlineOct[uvDst] = octX;
     outlineOct[uvDst + 1] = flipOutlineV ? 1 - octY : octY;
