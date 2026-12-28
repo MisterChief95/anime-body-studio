@@ -82,6 +82,9 @@ export class SnapshotBufferPool {
         this._reuseCount += 1;
         return slot;
       }
+
+      // Sized for an earlier topology: evict it so current-size buffers can be recycled.
+      this.pool.splice(i, 1);
     }
 
     this._allocCount += 1;
@@ -204,6 +207,8 @@ export class WorkerRuntime {
         break;
       case 'init':
         this.initQueue.push(msg);
+        // An update queued before this init belongs to the previous archetype.
+        this.pendingUpdate = null;
         break;
       case 'update':
         // Latest-slider-message coalescing: overwrite any pending update
@@ -244,6 +249,7 @@ export class WorkerRuntime {
           this.pool.clear();
           out.push({
             type: 'ready',
+            requestId: msg.requestId,
             vertCount: bundle.mesh.vertCount,
             faceCount: bundle.mesh.faceCount,
             jointCount: bundle.joints.length,
@@ -263,6 +269,7 @@ export class WorkerRuntime {
         } catch (err) {
           out.push({
             type: 'error',
+            requestId: msg.requestId,
             message: err instanceof Error ? err.message : String(err),
           });
         }
@@ -305,6 +312,7 @@ export class WorkerRuntime {
         } catch (err) {
           out.push({
             type: 'error',
+            requestId: msg.requestId,
             message: err instanceof Error ? err.message : String(err),
           });
         }
@@ -323,6 +331,7 @@ export class WorkerRuntime {
         } catch (err) {
           out.push({
             type: 'error',
+            requestId: msg.requestId,
             message: err instanceof Error ? err.message : String(err),
           });
         }
@@ -341,6 +350,7 @@ export class WorkerRuntime {
         } catch (err) {
           out.push({
             type: 'error',
+            requestId: msg.requestId,
             message: err instanceof Error ? err.message : String(err),
           });
         }
@@ -387,10 +397,14 @@ if (workerGlobal !== null) {
   };
 
   workerGlobal.onmessage = (ev: { data: WorkerInMessage }): void => {
+    // Finish work queued ahead of an init (e.g. exports) against the old archetype.
+    if (ev.data.type === 'init') runFlush();
     runtime.enqueue(ev.data);
     if (!flushScheduled) {
       flushScheduled = true;
-      queueMicrotask(runFlush);
+      // A timer task (not a microtask) lets already-queued messages arrive first,
+      // so a burst of slider updates coalesces into one evaluation.
+      setTimeout(runFlush, 0);
     }
   };
 }

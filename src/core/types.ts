@@ -503,7 +503,7 @@ export interface ControlRigMeta {
 }
 
 export type WorkerInMessage =
-  | { type: 'init'; manifest: ArchetypeManifest; binary: ArrayBuffer; recipe: CharacterRecipe }
+  | { type: 'init'; manifest: ArchetypeManifest; binary: ArrayBuffer; recipe: CharacterRecipe; requestId?: number }
   | { type: 'update'; recipe: CharacterRecipe }
   | { type: 'export_glb'; recipe: CharacterRecipe; requestId: number }
   | { type: 'export_vrm'; recipe: CharacterRecipe; requestId: number }
@@ -522,9 +522,9 @@ export type WorkerInMessage =
     };
 
 export type WorkerOutMessage =
-  | { type: 'ready'; vertCount: number; faceCount: number; jointCount: number; topologyHash: string; tagsHash: string }
+  | { type: 'ready'; requestId?: number; vertCount: number; faceCount: number; jointCount: number; topologyHash: string; tagsHash: string }
   | { type: 'snapshot'; snapshot: RenderSnapshot }
   | { type: 'glb_ready'; requestId: number; glb: ArrayBuffer }
   | { type: 'vrm_ready'; requestId: number; vrm: ArrayBuffer }
   | { type: 'obj_ready'; requestId: number; objText: string }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string; requestId?: number };
