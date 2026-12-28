@@ -483,12 +483,13 @@ def export_active_mesh(
     # Shape keys -> morph targets (excluding Basis)
     morphs: List[Tuple[str, List[float]]] = []
     if mesh.shape_keys and len(mesh.shape_keys.key_blocks) > 1:
-        basis = mesh.shape_keys.key_blocks[0]
         rot_only = obj_mat.to_3x3()
         for kb in mesh.shape_keys.key_blocks[1:]:
+            # A key's offset is measured from the key it is relative to, not always Basis.
+            base = kb.relative_key
             deltas: List[float] = []
             for vi in range(vert_count):
-                d_bl = rot_only @ (kb.data[vi].co - basis.data[vi].co)
+                d_bl = rot_only @ (kb.data[vi].co - base.data[vi].co)
                 dx, dy, dz = _bl_to_gltf_vec3((d_bl.x, d_bl.y, d_bl.z))
                 deltas.extend((dx, dy, dz))
             morphs.append((kb.name, deltas))
