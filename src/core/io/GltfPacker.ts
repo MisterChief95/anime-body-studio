@@ -1,3 +1,4 @@
+import { worldDeltaToRestLocal } from '../rig/RestFrames.ts';
 import type {
   ControlRigMeta,
   ExportSettings,
@@ -247,7 +248,7 @@ export function createProceduralTestAnimation(
     const angles = [0, 0.04, 0, -0.04, 0];
     const values = new Float32Array(times.length * 4);
     for (let k = 0; k < times.length; k++) {
-      const delta = quatFromAxisAngle(1, 0, 0, angles[k]);
+      const delta = worldDeltaToRestLocal(joints, spineIdx, quatFromAxisAngle(1, 0, 0, angles[k]));
       const q = quatMultiply(baseRot, delta);
       values.set(q, k * 4);
     }
@@ -268,7 +269,7 @@ export function createProceduralTestAnimation(
   const armAngles = [0, 0.45, 0.75, 0.45, 0];
   const armValues = new Float32Array(times.length * 4);
   for (let k = 0; k < times.length; k++) {
-    const delta = quatFromAxisAngle(0, 0, 1, armAngles[k]);
+    const delta = worldDeltaToRestLocal(joints, armIdx, quatFromAxisAngle(0, 0, 1, armAngles[k]));
     const q = quatMultiply(armBase, delta);
     armValues.set(q, k * 4);
   }
@@ -287,7 +288,7 @@ export function createProceduralTestAnimation(
     const secAngles = [0, -0.25, 0.35, -0.25, 0];
     const secValues = new Float32Array(times.length * 4);
     for (let k = 0; k < times.length; k++) {
-      const delta = quatFromAxisAngle(0, 1, 0, secAngles[k]);
+      const delta = worldDeltaToRestLocal(joints, secondaryIdx, quatFromAxisAngle(0, 1, 0, secAngles[k]));
       const q = quatMultiply(secBase, delta);
       secValues.set(q, k * 4);
     }
