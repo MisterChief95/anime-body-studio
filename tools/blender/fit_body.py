@@ -199,8 +199,11 @@ def evaluate(co, weights, groups):
 
 
 # Silhouette corrections, read from the sheet's mask. (pixel y, half width px)
-HIP_WIDTH = [(285, 41.5), (298, 40), (310, 42), (322, 47.5), (335, 53), (348, 57.5),
-             (362, 61), (375, 64.5), (385, 66.5), (395, 67), (410, 66.5), (430, 64.5)]
+# The sheet's smooth flare, eased by about 1 px where the outer hip read as too prominent.
+HIP_WIDTH = [(280, 42.5), (286, 41.5), (292, 40.6), (298, 39.9), (304, 40.6), (310, 42), (316, 44.6),
+             (322, 46.9), (328, 49.4), (334, 51.5), (340, 53.5), (346, 55.4), (352, 57.3), (358, 59.1),
+             (364, 60.8), (370, 62.6), (376, 64.2), (382, 65.4), (388, 66.6), (394, 67), (410, 66.5),
+             (430, 64.5)]
 # Jaw and cheek taper: (height z, width factor). Smooth on purpose, so no ledges form.
 JAW = ([1.335, 1.355, 1.385, 1.420, 1.460, 1.505], [1.0, 0.94, 0.89, 0.91, 0.96, 1.0])
 
@@ -235,6 +238,33 @@ def snap_hips(co, limbs):
     half = np.interp(z, *zip(*sorted((rz(py), w / PPM) for py, w in HIP_WIDTH)))
     outer = ramp(0.25, 0.9, x / half)
     co[:, 0] *= 1 + (k - 1) * window * outer
+
+
+def soften_hips(co, limbs, amount=0.45):
+    """Pull the hips' boxy corners in towards an elliptical cross-section.
+
+    Points on the front, side and back extremes do not move, so both silhouettes hold.
+    """
+    body = limbs < 0.5
+    zs = np.arange(0.70, 1.06, 0.01)
+    dims = []
+    for z in zs:
+        sel = co[body & (np.abs(co[:, 2] - z) < 0.012)]
+        dims.append((np.abs(sel[:, 0]).max(), sel[:, 1].min(), sel[:, 1].max()))
+    dims = np.array(dims)
+    padded = np.pad(dims, ((3, 3), (0, 0)), mode="edge")
+    dims = np.stack([np.convolve(padded[:, i], np.ones(7) / 7, mode="valid") for i in range(3)], axis=1)
+
+    x, y, z = co[:, 0], co[:, 1], co[:, 2]
+    half, front, back = (np.interp(z, zs, dims[:, i]) for i in range(3))
+    centre = (front + back) / 2
+    r = np.hypot(x / half, (y - centre) / ((back - front) / 2))
+    # Only the front and sides: the buttocks are two lobes, not an ellipse.
+    side = 1 - ramp(0.0, 0.05, y - centre)
+    window = ramp(0.76, 0.83, z) * (1 - ramp(0.95, 1.03, z)) * (1 - limbs) * side
+    shrink = 1 - np.clip(r - 1, 0, None) / np.maximum(r, 1) * amount * window
+    co[:, 0] = x * shrink
+    co[:, 1] = centre + (y - centre) * shrink
 
 
 def taper_jaw(co, head_weight):
@@ -344,9 +374,10 @@ def main():
     taper_jaw(result, weights[:, HEAD_P])
     for _ in range(2):
         snap_hips(result, limbs)
+    soften_hips(result, limbs)
     x, z = np.abs(result[:, 0]), result[:, 2]
     hips = ramp(0.72, 0.78, z) * (1 - ramp(0.98, 1.05, z)) * ramp(0.06, 0.11, x) * (1 - limbs)
-    result = relax(result, edges, degree, hips, 30)
+    result = relax(result, edges, degree, hips, 60)
     result[np.abs(co[:, 0]) < 1e-5, 0] = 0.0
     make("ABS_Body", body, result)
 
