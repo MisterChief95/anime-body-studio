@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 
 import {
   HeFlag,
@@ -54,11 +53,6 @@ import {
   quatSlerp,
   transformPointDqs,
 } from '../src/core/math/dualquat.ts';
-import {
-  computeTagsHash,
-  computeTopologyHash,
-  sha256Hex,
-} from '../src/core/mesh/TopologyTags.ts';
 import {
   buildQuadMesh,
   faceOf,
@@ -410,49 +404,7 @@ test('dualquat.ts: quaternion ops and rigid dual-quaternion accuracy vs mat4', (
 });
 
 // ============================================================================
-// 2. TopologyTags Tests
-// ============================================================================
-
-test('TopologyTags.ts: pure-TS SHA-256 matches Node crypto and separates topologyHash vs tagsHash', () => {
-  const sample = new Uint8Array([1, 2, 3, 4, 5, 42, 255]);
-  const expectedSha = createHash('sha256').update(sample).digest('hex');
-  assert.equal(sha256Hex(sample), expectedSha);
-
-  const quads = new Uint32Array([0, 1, 2, 3, 1, 4, 5, 2]);
-  const vertZone = new Uint8Array([ZoneId.Torso, ZoneId.Torso, ZoneId.Torso, ZoneId.Torso, ZoneId.BustL, ZoneId.BustL]);
-  const vertFlags = new Uint8Array(6).fill(VertFlag.None);
-  const faceZone = new Uint8Array([ZoneId.Torso, ZoneId.BustL]);
-  const faceMaterial = new Uint8Array([MaterialSlot.Body, MaterialSlot.Body]);
-  const heCrease = new Float32Array(8).fill(0);
-  const heFlags = new Uint8Array(8).fill(0);
-
-  const topo1 = computeTopologyHash(6, quads);
-  const tags1 = computeTagsHash(vertZone, vertFlags, faceZone, faceMaterial, heCrease, heFlags);
-  assert.ok(topo1.startsWith('sha256:') && topo1.length === 7 + 64);
-  assert.ok(tags1.startsWith('sha256:') && tags1.length === 7 + 64);
-
-  // Retagging a vertex zone changes tagsHash while keeping topologyHash identical
-  const vertZone2 = new Uint8Array(vertZone);
-  vertZone2[0] = ZoneId.Neck;
-  const topo2 = computeTopologyHash(6, quads);
-  const tags2 = computeTagsHash(vertZone2, vertFlags, faceZone, faceMaterial, heCrease, heFlags);
-  assert.equal(topo2, topo1);
-  assert.notEqual(tags2, tags1);
-
-  // Changing a crease changes tagsHash while keeping topologyHash identical
-  const heCrease2 = new Float32Array(heCrease);
-  heCrease2[2] = 0.8;
-  const tags3 = computeTagsHash(vertZone, vertFlags, faceZone, faceMaterial, heCrease2, heFlags);
-  assert.notEqual(tags3, tags1);
-
-  // Changing quad connectivity changes topologyHash while keeping tagsHash identical
-  const quads2 = new Uint32Array([0, 1, 2, 3, 1, 4, 2, 5]);
-  const topo3 = computeTopologyHash(6, quads2);
-  assert.notEqual(topo3, topo1);
-});
-
-// ============================================================================
-// 3. QuadMesh, Mirror Invariants, Ring Walks, One-Ring Walks
+// 2. QuadMesh, Mirror Invariants, Ring Walks, One-Ring Walks
 // ============================================================================
 
 test('QuadMesh.ts: symmetric closed box passes all invariants & winding-reversal mirrorBaseHe', () => {

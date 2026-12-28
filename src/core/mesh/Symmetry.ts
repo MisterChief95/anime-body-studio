@@ -65,7 +65,7 @@ export function symmetrizePositions(
       mesh.pos[lOff + 1] = mesh.pos[rOff + 1];
       mesh.pos[lOff + 2] = mesh.pos[rOff + 2];
     } else {
-      const avgX = 0.5 * (Math.abs(mesh.pos[lOff]) + Math.abs(mesh.pos[rOff]));
+      const avgX = 0.5 * (mesh.pos[lOff] - mesh.pos[rOff]);
       const avgY = 0.5 * (mesh.pos[lOff + 1] + mesh.pos[rOff + 1]);
       const avgZ = 0.5 * (mesh.pos[lOff + 2] + mesh.pos[rOff + 2]);
       mesh.pos[lOff] = avgX;

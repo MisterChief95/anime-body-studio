@@ -31,7 +31,7 @@ export interface HeadFaceBounds {
   halfWidth: number;
   height: number;
   depth: number;
-  /** Eye line normalized vertical coordinate in [0..1] */
+  /** World-space Y coordinate (meters) of the eye line */
   eyeLineY: number;
   /** Front-most Z of the face at the eye line */
   frontZ: number;
@@ -516,7 +516,7 @@ function buildLocalVertexFrames(mesh: QuadMesh): VertexFrames {
       const uy = Math.abs(uny) < 0.99 ? 1 : 0;
       rx = uy * unz;
       ry = -ux * unz;
-      rz = ux * uny;
+      rz = ux * uny - uy * unx;
       rLen = Math.hypot(rx, ry, rz) || 1;
     }
 
@@ -580,9 +580,11 @@ function mirrorMorphDeltas(mesh: QuadMesh, srcDeltas: Float32Array): Float32Arra
   for (let v = 0; v < mesh.vertCount; v++) {
     const mv = mesh.mirrorVert[v];
     if (mv < 0) continue;
+    const isCenter =
+      mv === v || (mesh.vertFlags[v] & VertFlag.Centerline) !== 0;
     const s = v * 3;
     const d = mv * 3;
-    out[d] = -srcDeltas[s];
+    out[d] = isCenter ? 0 : Math.fround(-srcDeltas[s]);
     out[d + 1] = srcDeltas[s + 1];
     out[d + 2] = srcDeltas[s + 2];
   }
@@ -599,7 +601,7 @@ function synthesizeExpressionMorph(
 
   for (let v = 0; v < mesh.vertCount; v++) {
     const zone = mesh.vertZone[v];
-    if (!isFaceFrontZone(zone) && zone !== ZoneId.Head) continue;
+    if (zone === ZoneId.Eyes || (!isFaceFrontZone(zone) && zone !== ZoneId.Head)) continue;
 
     const o = v * 3;
     const x = mesh.pos[o];
@@ -618,9 +620,14 @@ function synthesizeExpressionMorph(
     let dy = 0;
     let dz = 0;
 
-    const browMask = gauss(uY - 0.72, 0.11) * smoothstep(0.05, 0.25, uX) * front;
-    const eyeMask =
-      zone === ZoneId.Eyes ? front : gauss(uY - 0.56, 0.09) * gauss(uX - 0.42, 0.28) * front;
+    const eyeLineU = clamp01((bounds.eyeLineY - minY) / height);
+    const isEyeZone = zone === ZoneId.Eyes;
+    const browMask = isEyeZone ? 0 : gauss(uY - 0.72, 0.11) * smoothstep(0.05, 0.25, uX) * front;
+    // Blink/relaxed closes upper eyelids (FaceMask) toward eyeLineY without translating eyeballs (ZoneId.Eyes)
+    const upperLidGate = smoothstep(eyeLineU - 0.04, eyeLineU + 0.04, uY);
+    const eyeMask = isEyeZone
+      ? 0
+      : gauss(uY - (eyeLineU + 0.03), 0.09) * gauss(uX - 0.42, 0.28) * upperLidGate * front;
     const mouthMask = gauss(uY - 0.22, 0.09) * gauss(uX, 0.48) * front;
     const mouthCornerMask = gauss(uY - 0.23, 0.09) * gauss(uX - 0.35, 0.24) * front;
     const cheekMask = gauss(uY - 0.38, 0.12) * gauss(uX - 0.50, 0.28) * front;

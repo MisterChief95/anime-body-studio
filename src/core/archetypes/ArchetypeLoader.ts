@@ -44,7 +44,7 @@ export function loadArchetype(
   computeVertexNormals(mesh);
 
   if (options.validateInvariants !== false) {
-    const check = validateQuadMeshInvariants(mesh);
+    const check = validateQuadMeshInvariants(mesh, options.symmetryEps);
     if (!check.ok) {
       throw new Error(
         `Archetype "${manifest.id}@${manifest.version}" failed QuadMesh invariants:\n` +

@@ -495,17 +495,24 @@ export function bakeTPoseInPlace(
         let r00 = 0, r10 = 0, r20 = 0;
         let r01 = 0, r11 = 0, r21 = 0;
         let r02 = 0, r12 = 0, r22 = 0;
+        let wTotal = 0;
         for (let k = 0; k < 4; k++) {
           const w = outMesh.boneWeights[b4 + k];
           if (w <= 0) continue;
-          const sOff = outMesh.boneIndices[b4 + k] * 16;
+          const ji = outMesh.boneIndices[b4 + k];
+          if (ji >= jointCount) continue;
+          wTotal += w;
+          const sOff = ji * 16;
           r00 += skinMats[sOff] * w; r10 += skinMats[sOff + 1] * w; r20 += skinMats[sOff + 2] * w;
           r01 += skinMats[sOff + 4] * w; r11 += skinMats[sOff + 5] * w; r21 += skinMats[sOff + 6] * w;
           r02 += skinMats[sOff + 8] * w; r12 += skinMats[sOff + 9] * w; r22 += skinMats[sOff + 10] * w;
         }
-        deltas[v3] = r00 * dx + r01 * dy + r02 * dz;
-        deltas[v3 + 1] = r10 * dx + r11 * dy + r12 * dz;
-        deltas[v3 + 2] = r20 * dx + r21 * dy + r22 * dz;
+        if (wTotal > WEIGHT_EPS) {
+          const invW = 1 / wTotal;
+          deltas[v3] = (r00 * dx + r01 * dy + r02 * dz) * invW;
+          deltas[v3 + 1] = (r10 * dx + r11 * dy + r12 * dz) * invW;
+          deltas[v3 + 2] = (r20 * dx + r21 * dy + r22 * dz) * invW;
+        }
       }
     }
   }
@@ -518,6 +525,7 @@ export function bakeTPoseInPlace(
       tPoseWorldMats[mOff + 13],
       tPoseWorldMats[mOff + 14],
     ];
+    delete joints[j].aToTRot;
   }
 
   regroundAndRecomputeIbms(outMesh, joints);
@@ -525,6 +533,7 @@ export function bakeTPoseInPlace(
 
 /**
  * Re-grounds `outMesh` + `joints` to minY = 0 and recomputes strictly unit-scale IBMs.
+ * Preserves a ground-level `Root` bone at y = 0 by absorbing the vertical shift into its direct children.
  */
 export function regroundAndRecomputeIbms(outMesh: QuadMesh, joints: JointDef[]): void {
   const vertCount = outMesh.vertCount;
@@ -538,10 +547,38 @@ export function regroundAndRecomputeIbms(outMesh: QuadMesh, joints: JointDef[]):
     for (let v = 0; v < vertCount; v++) {
       outMesh.pos[v * 3 + 1] -= minY;
     }
+
+    const groundRoot = new Uint8Array(jointCount);
     for (let j = 0; j < jointCount; j++) {
+      if (
+        joints[j].parentIndex === -1 &&
+        /^root$/i.test(joints[j].name) &&
+        Math.abs(joints[j].restWorldPos[1]) < 1e-4 &&
+        joints.some((c) => c.parentIndex === j)
+      ) {
+        groundRoot[j] = 1;
+      }
+    }
+
+    const worldMats = composeWorldMatrices(joints);
+    const qTmp = new Float32Array(4);
+    const qInv = new Float32Array(4);
+    const deltaW = new Float32Array([0, -minY, 0]);
+    const deltaL = new Float32Array(3);
+
+    for (let j = 0; j < jointCount; j++) {
+      if (groundRoot[j]) continue;
       joints[j].restWorldPos[1] -= minY;
-      if (joints[j].parentIndex === -1) {
+      const p = joints[j].parentIndex;
+      if (p === -1) {
         joints[j].restLocalPos[1] -= minY;
+      } else if (groundRoot[p]) {
+        mat4ToQuat(worldMats, p * 16, qTmp);
+        quatConjugate(qTmp, qInv);
+        quatRotateVec3(qInv, deltaW, deltaL);
+        joints[j].restLocalPos[0] += deltaL[0];
+        joints[j].restLocalPos[1] += deltaL[1];
+        joints[j].restLocalPos[2] += deltaL[2];
       }
     }
   }
